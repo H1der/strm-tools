@@ -27,6 +27,7 @@ func (h *TaskHandler) Register(r *gin.RouterGroup, auth gin.HandlerFunc) {
 	g := r.Group("", auth)
 	g.GET("/tasks", h.list)
 	g.POST("/tasks", h.create)
+	g.POST("/tasks/batch", h.batch)
 	g.PUT("/tasks/:id", h.update)
 	g.DELETE("/tasks/:id", h.delete)
 	g.POST("/tasks/:id/run", h.runNow)
@@ -280,10 +281,60 @@ func (h *TaskHandler) delete(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "删除任务失败"})
 		return
 	}
+	h.deleteCascade(id)
+	c.JSON(http.StatusOK, gin.H{"message": "已删除"})
+}
+
+// deleteCascade 按 task_id 级联清理运行记录/日志/失效记录
+func (h *TaskHandler) deleteCascade(id string) {
 	h.db.Where("task_id = ?", id).Delete(&models.TaskRun{})
 	h.db.Where("task_id = ?", id).Delete(&models.Log{})
 	h.db.Where("task_id = ?", id).Delete(&models.InvalidTree{})
-	c.JSON(http.StatusOK, gin.H{"message": "已删除"})
+}
+
+// batchReq 批量操作请求
+type batchReq struct {
+	IDs    []string `json:"ids"`
+	Action string   `json:"action" binding:"oneof=enable disable delete"`
+}
+
+// batch 批量操作：enable/disable 逐条走 scheduler.Update（同步 cron 注册与 next_run_at，幂等）；
+// delete 逐条 scheduler.Delete + 级联清理。空 ids → 400。
+func (h *TaskHandler) batch(c *gin.Context) {
+	var req batchReq
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "参数不完整或不合法"})
+		return
+	}
+	if len(req.IDs) == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "请选择要操作的任务"})
+		return
+	}
+	switch req.Action {
+	case "enable", "disable":
+		enabled := req.Action == "enable"
+		for _, id := range req.IDs {
+			var task models.Task
+			if err := h.db.First(&task, "id = ?", id).Error; err != nil {
+				continue // 已删除的任务跳过（幂等）
+			}
+			if task.Enabled == enabled {
+				continue // 已是目标状态，无需重复注册（幂等）
+			}
+			task.Enabled = enabled
+			if err := h.sched.Update(&task); err != nil {
+				continue // 单条失败不阻塞其余任务
+			}
+		}
+	case "delete":
+		for _, id := range req.IDs {
+			if err := h.sched.Delete(id); err != nil {
+				continue
+			}
+			h.deleteCascade(id)
+		}
+	}
+	c.JSON(http.StatusOK, gin.H{"count": len(req.IDs)})
 }
 
 func (h *TaskHandler) runNow(c *gin.Context) {

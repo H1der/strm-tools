@@ -1,0 +1,67 @@
+<template>
+  <el-popover
+    :visible="visible"
+    :width="320"
+    placement="bottom-start"
+    trigger="click"
+    @update:visible="visible = $event"
+  >
+    <template #reference>
+      <el-input :model-value="modelValue" readonly :placeholder="placeholder" />
+    </template>
+    <el-tree
+      :data="[rootNode]"
+      lazy
+      :load="loadNode"
+      node-key="path"
+      :props="{ label: 'name', isLeaf: 'isLeaf' }"
+      highlight-current
+      :expand-on-click-node="false"
+      style="max-height: 280px; overflow: auto"
+      @node-click="onSelect"
+    />
+  </el-popover>
+</template>
+
+<script setup lang="ts">
+import { ref } from 'vue'
+
+// PathSelect 只读路径选择器：输入框回显当前值，点击弹出目录树（懒加载）；
+// 选中目录后 emit update:modelValue（原始 path，由调用方做 /dav 等转换）并关闭弹层。
+type FsEntry = { name: string; is_dir: boolean; path: string }
+
+const props = withDefaults(
+  defineProps<{
+    modelValue: string
+    browse: (path: string) => Promise<FsEntry[]>
+    rootLabel?: string
+    placeholder?: string
+  }>(),
+  {
+    rootLabel: '根目录',
+    placeholder: '点击选择目录',
+  }
+)
+
+const emit = defineEmits<{ (e: 'update:modelValue', value: string): void }>()
+
+const visible = ref(false)
+// 根节点 path=''：展开时调 browse('')（远程 = 引擎根目录，本地 = 盘符列表/根目录子目录）
+const rootNode = { name: props.rootLabel, path: '', is_dir: true, isLeaf: false }
+
+// 懒加载子目录：展开节点 → browse(path) 取子目录
+async function loadNode(node: any, resolve: any) {
+  const path = node.level === 0 ? '' : node.data.path
+  try {
+    resolve(await props.browse(path))
+  } catch (e) {
+    resolve([]) // 错误信息已由拦截器提示
+  }
+}
+
+// 选中目录 → 回填路径并关闭弹层
+function onSelect(data: any) {
+  emit('update:modelValue', data.path)
+  visible.value = false
+}
+</script>

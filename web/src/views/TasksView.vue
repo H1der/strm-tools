@@ -7,7 +7,22 @@
       </div>
     </template>
 
-    <el-table :data="tasks" border stripe>
+    <!-- 工具条：名称/状态筛选 + 批量操作 -->
+    <div style="display: flex; gap: 8px; margin-bottom: 12px; align-items: center; flex-wrap: wrap">
+      <el-input v-model="nameFilter" placeholder="按名称筛选" clearable style="width: 220px" />
+      <el-select v-model="statusFilter" style="width: 120px">
+        <el-option label="全部状态" value="all" />
+        <el-option label="启用" value="enabled" />
+        <el-option label="停用" value="disabled" />
+      </el-select>
+      <div style="flex: 1" />
+      <el-button type="success" size="small" :disabled="selectedIds.length === 0" @click="batchEnable">批量启用</el-button>
+      <el-button size="small" :disabled="selectedIds.length === 0" @click="batchDisable">批量停用</el-button>
+      <el-button type="danger" size="small" :disabled="selectedIds.length === 0" @click="batchDelete">批量删除</el-button>
+    </div>
+
+    <el-table :data="filteredTasks" border stripe @selection-change="onSelectionChange">
+      <el-table-column type="selection" width="40" />
       <el-table-column prop="name" label="任务名" min-width="130" />
       <el-table-column label="引擎" min-width="110" show-overflow-tooltip>
         <template #default="{ row }">{{ row.engine_name || '-' }}</template>
@@ -35,7 +50,7 @@
       <el-table-column label="下次执行" width="155">
         <template #default="{ row }">{{ fmt(row.next_run_at) }}</template>
       </el-table-column>
-      <el-table-column label="操作" width="200" fixed="right">
+      <el-table-column label="操作" width="260" fixed="right">
         <template #default="{ row }">
           <el-button size="small" type="primary" @click="runNow(row)">立即运行</el-button>
           <el-button size="small" @click="openEdit(row)">编辑</el-button>
@@ -76,33 +91,29 @@
           </el-select>
         </el-form-item>
 
-        <!-- STRM 生成：引擎 + 目录树 + 输出 + 下载 + 更新模式 -->
+        <!-- STRM 生成：引擎 + 路径选择器 + 输出 + 下载 + 更新模式 -->
         <template v-if="isCreation">
           <el-form-item label="引擎" required>
-            <el-select v-model="form.engine_id" placeholder="选择引擎" style="width: 100%" @change="onEngineChange">
+            <el-select v-model="form.engine_id" placeholder="请选择引擎" style="width: 100%" @change="onEngineChange">
               <el-option v-for="e in engines" :key="e.id" :label="`${e.name} (${e.url})`" :value="e.id" />
             </el-select>
           </el-form-item>
           <el-form-item label="远程路径" required>
-            <el-tree
-              v-if="form.engine_id"
-              :key="'tree-' + form.engine_id"
-              :data="[rootNode]"
-              lazy
-              :load="loadDir"
-              :props="{ label: 'name', isLeaf: 'isLeaf' }"
-              node-key="path"
-              highlight-current
-              :expand-on-click-node="false"
-              style="width: 100%; border: 1px solid #dcdfe6; border-radius: 4px; padding: 8px; max-height: 240px; overflow: auto"
-              @node-click="onDirSelect"
+            <PathSelect
+              v-model="remotePathValue"
+              :key="'remote-' + form.engine_id"
+              :browse="browseRemote"
+              root-label="引擎根目录"
+              placeholder="点击选择远程路径"
             />
-            <div v-if="form.root_path" style="margin-top: 6px; font-size: 12px; color: #409eff">
-              已选择：{{ form.root_path }}
-            </div>
           </el-form-item>
           <el-form-item label="输出目录" required>
-            <el-input v-model="form.target_directory" placeholder="/netdisk/strm-link/Tmp/分类（本地路径，手写）" />
+            <PathSelect
+              v-model="form.target_directory"
+              :browse="browseLocal"
+              root-label="本机根目录"
+              placeholder="点击选择输出目录"
+            />
           </el-form-item>
           <el-form-item label="下载功能">
             <el-switch v-model="form.download_enabled" />
@@ -161,6 +172,7 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import api from '../api'
+import PathSelect from '../components/PathSelect.vue'
 
 interface TaskRow {
   id: string
@@ -192,9 +204,14 @@ const dialogVisible = ref(false)
 const editing = ref<string | null>(null)
 const saving = ref(false)
 
+// 筛选与批量选择
+const nameFilter = ref('')
+const statusFilter = ref('all') // all | enabled | disabled
+const selectedIds = ref<string[]>([])
+
 const form = reactive({
   id: '', name: '', task_mode: 'strm_creation',
-  engine_id: 0, root_path: '', target_directory: '',
+  engine_id: null as number | null, root_path: '', target_directory: '',
   download_enabled: false, download_min_interval: 0, download_max_interval: 1,
   update_mode: 'incremental', target_task_id: '',
   interval_type: 'daily', interval_value: 1, cron_expr: '', enabled: true,
@@ -202,8 +219,25 @@ const form = reactive({
 
 const isCreation = computed(() => form.task_mode === 'strm_creation')
 const creationTasks = computed(() => tasks.value.filter((t) => t.task_mode === 'strm_creation'))
-// 目录树根节点（path='' 即引擎根目录），懒加载子目录
-const rootNode = { name: '/', path: '', isLeaf: false }
+
+// 表格数据：名称包含（忽略大小写）+ 状态匹配，前端即时过滤
+const filteredTasks = computed(() => {
+  const kw = nameFilter.value.trim().toLowerCase()
+  return tasks.value.filter((t) => {
+    if (kw && !t.name.toLowerCase().includes(kw)) return false
+    if (statusFilter.value === 'enabled' && !t.enabled) return false
+    if (statusFilter.value === 'disabled' && t.enabled) return false
+    return true
+  })
+})
+
+// 远程路径：PathSelect 选中原始 path，回填时加 /dav 前缀（编辑时原值直接回显）
+const remotePathValue = computed<string>({
+  get: () => form.root_path,
+  set: (v: string) => {
+    form.root_path = '/dav' + v
+  },
+})
 
 const intervalHint = computed(() => {
   const v = Number(form.interval_value)
@@ -236,27 +270,60 @@ async function load() {
   runs.value = r.data
 }
 
-// 懒加载目录：展开节点时请求引擎目录，只返回目录项
-async function loadDir(node: any, resolve: any) {
-  const path = node.level === 0 ? '' : node.data.path
-  if (!form.engine_id) {
-    resolve([])
-    return
-  }
+// 远程目录浏览：复用引擎目录 API，只返回目录项
+async function browseRemote(path: string) {
+  if (!form.engine_id) return []
+  const res = await api.get(`/api/engines/${form.engine_id}/fs`, { params: { path } })
+  return res.data.entries
+}
+
+// 本地目录浏览：服务器本地目录树（Windows 盘符 / 根目录子目录）
+async function browseLocal(path: string) {
+  const res = await api.get('/api/local-fs', { params: { path } })
+  return res.data.entries
+}
+
+function onSelectionChange(rows: TaskRow[]) {
+  selectedIds.value = rows.map((r) => r.id)
+}
+
+// 批量启用/停用：后端逐条同步调度器（cron 注册/注销 + next_run_at）
+async function batchEnable() {
+  await runBatch('enable')
+}
+
+async function batchDisable() {
+  await runBatch('disable')
+}
+
+// 批量删除：确认后后端级联清理运行记录/日志/失效记录
+async function batchDelete() {
+  if (!selectedIds.value.length) return
   try {
-    const res = await api.get(`/api/engines/${form.engine_id}/fs`, { params: { path } })
-    resolve(res.data.entries)
+    await ElMessageBox.confirm(
+      `确定删除选中的 ${selectedIds.value.length} 个任务？相关运行记录/日志/失效记录将一并删除。`,
+      '批量删除',
+      { type: 'warning' }
+    )
+  } catch {
+    return // 用户取消
+  }
+  await runBatch('delete')
+}
+
+async function runBatch(action: 'enable' | 'disable' | 'delete') {
+  if (!selectedIds.value.length) return
+  try {
+    const res = await api.post('/api/tasks/batch', { ids: selectedIds.value, action })
+    const label = action === 'enable' ? '启用' : action === 'disable' ? '停用' : '删除'
+    ElMessage.success(`已${label} ${res.data.count} 个任务`)
+    load()
   } catch (e) {
-    resolve([]) // 错误信息已由拦截器提示（令牌失效/引擎不可达）
+    /* 拦截器已提示 */
   }
 }
 
-// 选中目录 → 回填 /dav + path
-function onDirSelect(data: any) {
-  form.root_path = '/dav' + data.path
-}
-
-// 引擎切换：重置已选路径（树随 :key 重新挂载）
+// 引擎切换：重置已选远程路径（远程 PathSelect 以 :key 重新挂载）
 function onEngineChange() {
   form.root_path = ''
 }
@@ -266,7 +333,7 @@ function onModeChange() {
   if (isCreation.value) {
     form.target_task_id = ''
   } else {
-    form.engine_id = 0
+    form.engine_id = null
     form.root_path = ''
     form.target_directory = ''
   }
@@ -275,7 +342,7 @@ function onModeChange() {
 function openCreate() {
   editing.value = null
   Object.assign(form, {
-    id: '', name: '', task_mode: 'strm_creation', engine_id: 0, root_path: '',
+    id: '', name: '', task_mode: 'strm_creation', engine_id: null, root_path: '',
     target_directory: '', download_enabled: false, download_min_interval: 0,
     download_max_interval: 1, update_mode: 'incremental', target_task_id: '',
     interval_type: 'daily', interval_value: 1, cron_expr: '', enabled: true,
@@ -308,11 +375,11 @@ async function save() {
       return
     }
     if (!form.root_path) {
-      ElMessage.warning('请在目录树中选择远程路径')
+      ElMessage.warning('请选择远程路径')
       return
     }
     if (!form.target_directory) {
-      ElMessage.warning('请填写输出目录')
+      ElMessage.warning('请选择输出目录')
       return
     }
   } else if (!form.target_task_id) {
