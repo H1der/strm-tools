@@ -15,6 +15,7 @@
       <el-table-column prop="id" label="ID" width="60" />
       <el-table-column prop="name" label="名称" min-width="140" />
       <el-table-column prop="url" label="地址" min-width="180" />
+      <el-table-column prop="username" label="用户名" min-width="100" show-overflow-tooltip />
       <el-table-column prop="root_path" label="远程路径" min-width="160" show-overflow-tooltip />
       <el-table-column prop="target_directory" label="输出目录" min-width="160" show-overflow-tooltip />
       <el-table-column label="下载" width="70">
@@ -48,11 +49,14 @@
         <el-form-item label="alist 地址" required>
           <el-input v-model="form.url" placeholder="http://host:port" />
         </el-form-item>
-        <el-form-item label="用户名">
-          <el-input v-model="form.username" />
-        </el-form-item>
-        <el-form-item label="密码">
-          <el-input v-model="form.password" type="password" show-password :placeholder="editing ? '留空则保持原密码' : ''" />
+        <el-form-item label="令牌" :required="!editing">
+          <el-input
+            v-model="form.token"
+            type="password"
+            show-password
+            autocomplete="new-password"
+            :placeholder="editing ? '留空则保持原令牌' : 'AList 管理 - 设置 - 其他 中复制，保存后不要重置令牌否则令牌失效'"
+          />
         </el-form-item>
         <el-form-item label="远程路径" required>
           <el-input v-model="form.root_path" placeholder="/dav/存储名/media/分类" />
@@ -92,7 +96,7 @@ interface ConfigRow {
   name: string
   url: string
   username: string
-  password?: string
+  token?: string
   root_path: string
   target_directory: string
   download_enabled: boolean
@@ -106,8 +110,9 @@ const selected = ref<ConfigRow[]>([])
 const dialogVisible = ref(false)
 const editing = ref<number | null>(null)
 const saving = ref(false)
+const editingOrigURL = ref('')
 const form = reactive<ConfigRow>({
-  id: 0, name: '', url: '', username: '', password: '', root_path: '',
+  id: 0, name: '', url: '', username: '', token: '', root_path: '',
   target_directory: '', download_enabled: false, download_min_interval: 0,
   download_max_interval: 1, update_mode: 'incremental',
 })
@@ -121,16 +126,33 @@ function onSelect(rows: ConfigRow[]) {
   selected.value = rows
 }
 
+function resetForm() {
+  Object.assign(form, { id: 0, name: '', url: '', username: '', token: '', root_path: '', target_directory: '', download_enabled: false, download_min_interval: 0, download_max_interval: 1, update_mode: 'incremental' })
+}
+
 function openCreate() {
   editing.value = null
-  Object.assign(form, { id: 0, name: '', url: '', username: '', password: '', root_path: '', target_directory: '', download_enabled: false, download_min_interval: 0, download_max_interval: 1, update_mode: 'incremental' })
+  editingOrigURL.value = ''
+  resetForm()
   dialogVisible.value = true
 }
 
 function openEdit(row: ConfigRow) {
   editing.value = row.id
-  Object.assign(form, { ...row, password: '' })
+  editingOrigURL.value = row.url
+  Object.assign(form, { ...row, token: '' })
   dialogVisible.value = true
+}
+
+// 参考 taosync ensureHttpPrefix：无 http(s) 前缀时补 http://
+function ensureHttpPrefix(url: string): string {
+  if (!/^https?:\/\//i.test(url)) {
+    if (url.startsWith('//')) {
+      return 'http:' + url
+    }
+    return 'http://' + url
+  }
+  return url
 }
 
 async function save() {
@@ -138,10 +160,19 @@ async function save() {
     ElMessage.warning('请填写必填项')
     return
   }
+  if (!editing.value && !form.token) {
+    ElMessage.warning('请填写 AList 令牌')
+    return
+  }
+  if (editing.value && !form.token && form.url !== editingOrigURL.value) {
+    ElMessage.warning('修改地址必须填写新令牌')
+    return
+  }
   saving.value = true
   try {
-    const payload = { ...form }
-    delete payload.id
+    // username 仅展示用，不随提交发回；id 由 URL 指定
+    const { id: _id, username: _username, ...rest } = form
+    const payload = { ...rest, url: ensureHttpPrefix(rest.url) }
     if (editing.value) {
       await api.put(`/api/configs/${editing.value}`, payload)
     } else {

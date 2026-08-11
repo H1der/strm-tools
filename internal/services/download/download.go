@@ -17,8 +17,6 @@ type Task struct {
 	LocalDir string
 	FileName string // 解码后的本地文件名
 	Size     int64  // 期望大小（原版仅用于日志，不强制校验）
-	User     string
-	Pass     string
 }
 
 // Queue 下载队列：channel + worker goroutine
@@ -87,7 +85,9 @@ func (q *Queue) worker() {
 
 var hc = &http.Client{Timeout: 10 * time.Minute}
 
-// DownloadFile 下载单个文件（原版 download_file：HTTP GET + basic auth，流式写入）
+// DownloadFile 下载单个文件（原版 download_file：HTTP GET + basic auth）
+// token 模式下 alist /d/ 路由不认 token 认证，改为匿名 GET，与播放器访问 .strm 的行为一致；
+// 若日后需要登录态下载，可用 POST /api/fs/get 取 raw_url 签名直链作为增强（本次不做）。
 // 返回 true 表示本次实际下载
 func DownloadFile(t *Task) (bool, error) {
 	localPath := filepath.Join(t.LocalDir, t.FileName)
@@ -100,7 +100,6 @@ func DownloadFile(t *Task) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	req.SetBasicAuth(t.User, t.Pass)
 	req.Header.Set("User-Agent", "strm-tools/0.1")
 
 	resp, err := hc.Do(req)

@@ -14,7 +14,6 @@ import (
 	"strm-tools/internal/services/logger"
 	"strm-tools/internal/services/strm"
 	"strm-tools/internal/util"
-	"strm-tools/internal/webdav"
 
 	"gorm.io/gorm"
 )
@@ -91,10 +90,10 @@ func (r *Runner) Run(configID uint, taskID string) uint {
 		return runID
 	}
 
-	password, err := util.Decrypt(r.cfg.SecretKey, cfgModel.PasswordEnc)
-	if err != nil {
-		logf("error", "解密 WebDAV 密码失败: %v", err)
-		finish("failed", "解密密码失败")
+	token, err := util.Decrypt(r.cfg.SecretKey, cfgModel.TokenEnc)
+	if err != nil || token == "" {
+		logf("error", "该配置缺少 AList 令牌，请在编辑配置中填入令牌（解密失败: %v）", err)
+		finish("failed", "该配置缺少 AList 令牌，请在编辑配置中填入令牌")
 		return runID
 	}
 
@@ -109,19 +108,14 @@ func (r *Runner) Run(configID uint, taskID string) uint {
 	logf("info", "正在使用配置ID: %d 运行，目标地址: %s", configID, cfgModel.URL)
 
 	ctx := context.Background()
-	wd := webdav.New(cfgModel.URL, cfgModel.Username, password)
+	ac := alist.New(cfgModel.URL, token)
 	stats := &strm.RunnerStats{}
 
-	// 增量更新前强制刷新目录（原版行为：需要 alist 账号密码）
-	ac := alist.New(cfgModel.URL, cfgModel.Username, password)
-	if err := ac.Login(ctx); err != nil {
-		logf("error", "获取 JWT Token 失败，跳过刷新目录: %v", err)
+	// 增量更新前强制刷新目录（alist HTTP API，带 token）
+	if err := ac.RefreshDir(ctx, cfgModel.RootPath); err != nil {
+		logf("error", "刷新目录失败: %v", err)
 	} else {
-		if err := ac.RefreshDir(ctx, cfgModel.RootPath); err != nil {
-			logf("error", "刷新 WebDAV 目录失败: %v", err)
-		} else {
-			logf("info", "WebDAV 目录刷新成功: %s", cfgModel.RootPath)
-		}
+		logf("info", "目录刷新成功: %s", cfgModel.RootPath)
 	}
 
 	// 本地目录树
@@ -157,17 +151,15 @@ func (r *Runner) Run(configID uint, taskID string) uint {
 	}
 
 	hooks := &strm.TraverseHooks{
-		OnVideo: func(entry *webdav.Entry, localDir string, remoteDir string) error {
-			return strm.CreateStrm(wd, entry, settings, localDir, localTree, cfgModel.TargetDirectory, stats, logf)
+		OnVideo: func(entry *strm.Entry, localDir string, remoteDir string) error {
+			return strm.CreateStrm(ac, entry, settings, localDir, localTree, cfgModel.TargetDirectory, stats, logf)
 		},
-		OnDownload: func(entry *webdav.Entry, localDir string) error {
+		OnDownload: func(entry *strm.Entry, localDir string) error {
 			queue.Add(download.Task{
-				URL:      wd.DownloadURL(entry.Href),
+				URL:      ac.DownloadURL(entry.Href),
 				LocalDir: localDir,
 				FileName: entry.Name,
 				Size:     entry.Size,
-				User:     cfgModel.Username,
-				Pass:     password,
 			})
 			return nil
 		},
@@ -181,7 +173,7 @@ func (r *Runner) Run(configID uint, taskID string) uint {
 		logf("info", "正在执行增量更新...")
 		cached, err := cache.Load(cfgModel.ID)
 		if err == nil && cached != nil {
-			tree, err := strm.Traverse(ctx, wd, cfgModel.RootPath, traverseCfg, settings, localTree, stats, hooks, visited, logf)
+			tree, err := strm.Traverse(ctx, ac, cfgModel.RootPath, traverseCfg, settings, localTree, stats, hooks, visited, logf)
 			if err != nil {
 				logf("error", "遍历失败: %v", err)
 			}
@@ -199,7 +191,7 @@ func (r *Runner) Run(configID uint, taskID string) uint {
 			}
 		} else {
 			logf("info", "没有找到缓存的目录树，执行全量更新。")
-			tree, err := strm.Traverse(ctx, wd, cfgModel.RootPath, traverseCfg, settings, localTree, stats, hooks, visited, logf)
+			tree, err := strm.Traverse(ctx, ac, cfgModel.RootPath, traverseCfg, settings, localTree, stats, hooks, visited, logf)
 			if err != nil {
 				logf("error", "遍历失败: %v", err)
 			}
@@ -208,7 +200,7 @@ func (r *Runner) Run(configID uint, taskID string) uint {
 		}
 	default: // full
 		logf("info", "正在执行全量更新...")
-		tree, err := strm.Traverse(ctx, wd, cfgModel.RootPath, traverseCfg, settings, localTree, stats, hooks, visited, logf)
+		tree, err := strm.Traverse(ctx, ac, cfgModel.RootPath, traverseCfg, settings, localTree, stats, hooks, visited, logf)
 		if err != nil {
 			logf("error", "遍历失败: %v", err)
 		}

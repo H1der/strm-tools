@@ -1,10 +1,13 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 
+	"strm-tools/internal/alist"
 	"strm-tools/internal/config"
 	"strm-tools/internal/models"
 	"strm-tools/internal/util"
@@ -46,7 +49,7 @@ type configDTO struct {
 	Name                string `json:"name"`
 	URL                 string `json:"url"`
 	Username            string `json:"username"`
-	Password            string `json:"password,omitempty"` // 仅写入
+	Token               string `json:"token,omitempty"` // 仅写入，永不返回明文
 	RootPath            string `json:"root_path"`
 	TargetDirectory     string `json:"target_directory"`
 	DownloadEnabled     bool   `json:"download_enabled"`
@@ -100,8 +103,7 @@ func (h *ConfigHandler) get(c *gin.Context) {
 type configReq struct {
 	Name                string `json:"name" binding:"required"`
 	URL                 string `json:"url" binding:"required"`
-	Username            string `json:"username"`
-	Password            string `json:"password"`
+	Token               string `json:"token"`
 	RootPath            string `json:"root_path" binding:"required"`
 	TargetDirectory     string `json:"target_directory" binding:"required"`
 	DownloadEnabled     bool   `json:"download_enabled"`
@@ -110,25 +112,30 @@ type configReq struct {
 	UpdateMode          string `json:"update_mode" binding:"oneof=incremental full"`
 }
 
-// apply 将请求写入模型；password 为空时保留原密码（更新场景）
-func (h *ConfigHandler) apply(m *models.Config, req *configReq, keepPassword bool) error {
+// normalizeURL 统一 alist 地址：去尾部 /，无 http(s) 前缀时补 http://
+func normalizeURL(u string) string {
+	u = strings.TrimRight(strings.TrimSpace(u), "/")
+	if !strings.HasPrefix(u, "http://") && !strings.HasPrefix(u, "https://") {
+		u = "http://" + u
+	}
+	return u
+}
+
+// validateToken 用令牌验证 AList 连接（GET /api/me），成功返回用户名
+func validateToken(ctx context.Context, url, token string) (string, error) {
+	return alist.New(url, token).Validate(ctx)
+}
+
+// applyCommon 将请求写入模型（不含令牌，令牌在 create/update 中单独处理）
+func (h *ConfigHandler) applyCommon(m *models.Config, req *configReq) {
 	m.Name = req.Name
 	m.URL = req.URL
-	m.Username = req.Username
-	if req.Password != "" || !keepPassword {
-		enc, err := util.Encrypt(h.cfg.SecretKey, req.Password)
-		if err != nil {
-			return err
-		}
-		m.PasswordEnc = enc
-	}
 	m.RootPath = req.RootPath
 	m.TargetDirectory = req.TargetDirectory
 	m.DownloadEnabled = req.DownloadEnabled
 	m.DownloadMinInterval = req.DownloadMinInterval
 	m.DownloadMaxInterval = req.DownloadMaxInterval
 	m.UpdateMode = req.UpdateMode
-	return nil
 }
 
 func (h *ConfigHandler) create(c *gin.Context) {
@@ -137,11 +144,28 @@ func (h *ConfigHandler) create(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "参数不完整或不合法"})
 		return
 	}
-	var m models.Config
-	if err := h.apply(&m, &req, false); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "密码加密失败"})
+	token := strings.TrimSpace(req.Token)
+	if token == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "令牌不能为空，请从 AList 管理 - 设置 - 其他 中复制"})
 		return
 	}
+	req.URL = normalizeURL(req.URL)
+
+	// 验证令牌有效才保存，Username 存 /api/me 返回的用户名
+	username, err := validateToken(c.Request.Context(), req.URL, token)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "令牌验证失败: " + err.Error()})
+		return
+	}
+	tokenEnc, err := util.Encrypt(h.cfg.SecretKey, token)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "令牌加密失败"})
+		return
+	}
+	var m models.Config
+	h.applyCommon(&m, &req)
+	m.TokenEnc = tokenEnc
+	m.Username = username
 	if err := h.db.Create(&m).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "创建配置失败"})
 		return
@@ -161,9 +185,31 @@ func (h *ConfigHandler) update(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "配置不存在"})
 		return
 	}
-	if err := h.apply(&m, &req, true); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "密码加密失败"})
+	req.URL = normalizeURL(req.URL)
+	token := strings.TrimSpace(req.Token)
+
+	// 编辑保护：修改地址时必须提供新令牌（防通过改地址窃取令牌）
+	// 旧配置的 URL 可能未规范化（带尾 / 或缺 http://），对库中旧值同样规范化后再比较，避免误判为地址变更
+	if req.URL != normalizeURL(m.URL) && token == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "修改地址必须提供新令牌"})
 		return
+	}
+	h.applyCommon(&m, &req)
+
+	// 令牌非空 → 验证通过后覆盖；令牌为空且地址未变 → 保留原令牌与用户名
+	if token != "" {
+		username, err := validateToken(c.Request.Context(), req.URL, token)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "令牌验证失败: " + err.Error()})
+			return
+		}
+		tokenEnc, err := util.Encrypt(h.cfg.SecretKey, token)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "令牌加密失败"})
+			return
+		}
+		m.TokenEnc = tokenEnc
+		m.Username = username
 	}
 	if err := h.db.Save(&m).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "更新配置失败"})

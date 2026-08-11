@@ -11,8 +11,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"strm-tools/internal/webdav"
 )
 
 // Settings 脚本级配置（视频/字幕/图片/元数据格式 + 大小阈值）
@@ -22,6 +20,21 @@ type Settings struct {
 	ImageFormats    map[string]bool
 	MetadataFormats map[string]bool
 	SizeThresholdMB int
+}
+
+// Entry 目录列表条目（自 webdav 包迁入，由 DirLister 实现返回）
+type Entry struct {
+	Href     string    // URL 编码、带 /dav 前缀的远程路径（递归与下载用）
+	Name     string    // 解码后的 basename
+	Size     int64     // 字节
+	Modified time.Time
+	IsDir    bool
+}
+
+// DirLister 远程目录访问抽象（替代 *webdav.Client，由 alist 客户端实现）
+type DirLister interface {
+	List(ctx context.Context, path string) ([]Entry, error)
+	DownloadURL(path string) string
 }
 
 // TreeEntry 目录树节点（对应原版 JSON 缓存结构）
@@ -124,16 +137,16 @@ func BuildLocalTree(localRoot string, settings *Settings) (map[string]map[string
 	return localTree, err
 }
 
-// Traverse 递归遍历 WebDAV 目录并生成 .strm / 投递下载任务（原版 list_files_recursive_with_cache）
+// Traverse 递归遍历远程目录并生成 .strm / 投递下载任务（原版 list_files_recursive_with_cache）
 // onFile 回调：isVideo → 生成 strm；isDownload → 加入下载队列
 type TraverseHooks struct {
-	OnVideo     func(entry *webdav.Entry, localDir string, remoteDir string) error
-	OnDownload  func(entry *webdav.Entry, localDir string) error
+	OnVideo     func(entry *Entry, localDir string, remoteDir string) error
+	OnDownload  func(entry *Entry, localDir string) error
 }
 
 func Traverse(
 	ctx context.Context,
-	client *webdav.Client,
+	client DirLister,
 	directory string,
 	cfg *ConfigForTraverse,
 	settings *Settings,
@@ -239,8 +252,8 @@ func Traverse(
 
 // CreateStrm 生成 .strm 文件（原版 create_strm_file）
 func CreateStrm(
-	client *webdav.Client,
-	entry *webdav.Entry,
+	client DirLister,
+	entry *Entry,
 	settings *Settings,
 	localDir string,
 	localTree map[string]map[string]bool,

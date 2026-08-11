@@ -1,12 +1,12 @@
 # strm-tools
 
-用 Go (Gin) + Vue 重写的 alist-strm：遍历 alist 的 WebDAV 目录生成 `.strm` 文件，支持可选下载、定时任务、STRM 校验。
+用 Go (Gin) + Vue 重写的 alist-strm：遍历 alist 的目录生成 `.strm` 文件，支持可选下载、定时任务、STRM 校验。
 
 相比原版 Python 版：**单二进制部署、内存占用 ~20-50MB（原版 ~150-250MB）、无 Python 环境依赖、SQLite/PostgreSQL 双数据库**。
 
 ## 功能
 
-- 📁 配置管理：WebDAV 配置 CRUD、复制、批量/单次运行
+- 📁 配置管理：alist 配置 CRUD（token 令牌认证）、复制、批量/单次运行
 - 📄 STRM 生成：增量/全量模式、目录树缓存、大小阈值、格式过滤、遍历随机停顿防风控
 - ⬇️ 可选下载：字幕/图片/元数据文件下载队列（随机间隔、本地存在跳过）
 - ⏰ 定时任务：内置调度器（robfig/cron），任务存 DB 重启不丢；STRM 生成 / 快速校验 / 慢速校验三种模式
@@ -44,7 +44,7 @@ docker compose exec app ./server migrate --from /old-config/config.db
 | `CONFIG_DIR` | `/config` | 数据卷（cache、logs） |
 | `DB_TYPE` | `sqlite` | `sqlite` / `postgres` |
 | `DSN` | `config.db` | sqlite 相对路径（解析到 CONFIG_DIR）或 PostgreSQL DSN，如 `host=localhost user=x password=x dbname=x port=5432 sslmode=disable` |
-| `SECRET_KEY` | 随机 | WebDAV 密码加密密钥，**生产必须设置并持久化**（否则重启后密文无法解密） |
+| `SECRET_KEY` | 随机 | 配置令牌/密码加密密钥，**生产必须设置并持久化**（否则重启后密文无法解密） |
 | `REDIS_ADDR` | 空 | 设置则启用 Redis 缓存（目录树缓存） |
 | `PORT` | `6000` | HTTP 端口 |
 | `SECURITY_CODE` | `alist-strm` | 忘记密码安全码 |
@@ -84,7 +84,6 @@ internal/
     migrate/         旧版数据迁移
     logger/          日志服务
   util/              密码（bcrypt/pbkdf2/scrypt）、AES 加密
-  webdav/            PROPFIND 客户端
-  alist/             alist 管理 API（JWT/刷新目录）
+  alist/             alist 管理 API（token 认证：/api/me 验证、/api/fs/list 列目录与刷新）
 web/                 Vue 3 + Element Plus 前端（构建产物 go:embed 嵌入）
 ```

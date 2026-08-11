@@ -11,13 +11,14 @@ type User struct {
 	UpdatedAt    time.Time
 }
 
-// Config WebDAV 配置（对应旧版 config 表）
+// Config AList 配置（对应旧版 config 表）
 type Config struct {
 	ID                  uint   `gorm:"primaryKey"`
 	Name                string `gorm:"size:128"`
 	URL                 string `gorm:"size:255"`
-	Username            string `gorm:"size:128"`
-	PasswordEnc         string `gorm:"size:512"` // AES-256-GCM 密文
+	Username            string `gorm:"size:128"` // /api/me 返回的用户名（展示用）
+	PasswordEnc         string `gorm:"size:512"` // 保留列，不再写入；旧库数据不动
+	TokenEnc            string `gorm:"size:512"` // AList 令牌 AES-256-GCM 密文
 	RootPath            string `gorm:"size:512"`
 	TargetDirectory     string `gorm:"size:512"`
 	DownloadEnabled     bool
