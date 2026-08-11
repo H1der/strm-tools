@@ -68,13 +68,13 @@ type TaskRun struct {
 
 // Log 运行日志（DB 化，分页查询）
 type Log struct {
-	ID        uint   `gorm:"primaryKey"`
-	ConfigID  uint   `gorm:"index"`
-	TaskID    string `gorm:"index;size:36"`
-	RunID     uint   `gorm:"index"`
-	Level     string `gorm:"size:8"`
-	Message   string `gorm:"type:text"`
-	CreatedAt time.Time
+	ID        uint      `gorm:"primaryKey" json:"id"`
+	ConfigID  uint      `gorm:"index" json:"config_id"`
+	TaskID    string    `gorm:"index;size:36" json:"task_id"`
+	RunID     uint      `gorm:"index" json:"run_id"`
+	Level     string    `gorm:"size:8" json:"level"`
+	Message   string    `gorm:"type:text" json:"message"`
+	CreatedAt time.Time `json:"created_at"`
 }
 
 // InvalidTree STRM 失效目录树（对应旧版 invalid_file_trees/*.json）
