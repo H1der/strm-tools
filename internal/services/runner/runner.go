@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -90,10 +91,17 @@ func (r *Runner) Run(configID uint, taskID string) uint {
 		return runID
 	}
 
-	token, err := util.Decrypt(r.cfg.SecretKey, cfgModel.TokenEnc)
+	// 读取引擎（地址+令牌已迁至 engines 表，configs 仅存 engine_id）
+	var engine models.Engine
+	if err := r.db.First(&engine, cfgModel.EngineID).Error; err != nil {
+		logf("error", "配置ID %d 未关联引擎，请编辑配置选择引擎", configID)
+		finish("failed", "配置未关联引擎，请编辑配置选择引擎")
+		return runID
+	}
+	token, err := util.Decrypt(r.cfg.SecretKey, engine.TokenEnc)
 	if err != nil || token == "" {
-		logf("error", "该配置缺少 AList 令牌，请在编辑配置中填入令牌（解密失败: %v）", err)
-		finish("failed", "该配置缺少 AList 令牌，请在编辑配置中填入令牌")
+		logf("error", "引擎「%s」缺少令牌或令牌无效，请编辑引擎重新填写（解密失败: %v）", engine.Name, err)
+		finish("failed", fmt.Sprintf("引擎「%s」缺少令牌或令牌无效，请编辑引擎重新填写", engine.Name))
 		return runID
 	}
 
@@ -105,10 +113,10 @@ func (r *Runner) Run(configID uint, taskID string) uint {
 		return runID
 	}
 
-	logf("info", "正在使用配置ID: %d 运行，目标地址: %s", configID, cfgModel.URL)
+	logf("info", "正在使用配置ID: %d 运行，目标地址: %s", configID, engine.URL)
 
 	ctx := context.Background()
-	ac := alist.New(cfgModel.URL, token)
+	ac := alist.New(engine.URL, token)
 	stats := &strm.RunnerStats{}
 
 	// 增量更新前强制刷新目录（alist HTTP API，带 token）

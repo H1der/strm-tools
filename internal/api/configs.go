@@ -1,16 +1,12 @@
 package api
 
 import (
-	"context"
 	"errors"
 	"net/http"
 	"strconv"
-	"strings"
 
-	"strm-tools/internal/alist"
 	"strm-tools/internal/config"
 	"strm-tools/internal/models"
-	"strm-tools/internal/util"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
@@ -44,12 +40,13 @@ func (h *ConfigHandler) Register(r *gin.RouterGroup, auth gin.HandlerFunc) {
 	g.POST("/configs/run", h.runBatch)
 }
 
+// configDTO 引擎信息只读（EngineName/EngineURL 来自 engines 表）
 type configDTO struct {
 	ID                  uint   `json:"id"`
 	Name                string `json:"name"`
-	URL                 string `json:"url"`
-	Username            string `json:"username"`
-	Token               string `json:"token,omitempty"` // 仅写入，永不返回明文
+	EngineID            uint   `json:"engine_id"`
+	EngineName          string `json:"engine_name"`
+	EngineURL           string `json:"engine_url"`
 	RootPath            string `json:"root_path"`
 	TargetDirectory     string `json:"target_directory"`
 	DownloadEnabled     bool   `json:"download_enabled"`
@@ -58,12 +55,11 @@ type configDTO struct {
 	UpdateMode          string `json:"update_mode"`
 }
 
-func toDTO(m *models.Config) configDTO {
-	return configDTO{
+func toDTO(m *models.Config, eng *models.Engine) configDTO {
+	d := configDTO{
 		ID:                  m.ID,
 		Name:                m.Name,
-		URL:                 m.URL,
-		Username:            m.Username,
+		EngineID:            m.EngineID,
 		RootPath:            m.RootPath,
 		TargetDirectory:     m.TargetDirectory,
 		DownloadEnabled:     m.DownloadEnabled,
@@ -71,6 +67,24 @@ func toDTO(m *models.Config) configDTO {
 		DownloadMaxInterval: m.DownloadMaxInterval,
 		UpdateMode:          m.UpdateMode,
 	}
+	if eng != nil {
+		d.EngineName = eng.Name
+		d.EngineURL = eng.URL
+	}
+	return d
+}
+
+// loadEngineMap 加载全部引擎供 list 一次性 join（避免 N+1 查询）
+func (h *ConfigHandler) loadEngineMap() (map[uint]*models.Engine, error) {
+	var engines []models.Engine
+	if err := h.db.Find(&engines).Error; err != nil {
+		return nil, err
+	}
+	m := make(map[uint]*models.Engine, len(engines))
+	for i := range engines {
+		m[engines[i].ID] = &engines[i]
+	}
+	return m, nil
 }
 
 func (h *ConfigHandler) list(c *gin.Context) {
@@ -79,9 +93,14 @@ func (h *ConfigHandler) list(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "查询配置失败"})
 		return
 	}
+	engineMap, err := h.loadEngineMap()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "查询引擎失败"})
+		return
+	}
 	out := make([]configDTO, 0, len(configs))
 	for i := range configs {
-		out = append(out, toDTO(&configs[i]))
+		out = append(out, toDTO(&configs[i], engineMap[configs[i].EngineID]))
 	}
 	c.JSON(http.StatusOK, out)
 }
@@ -97,13 +116,19 @@ func (h *ConfigHandler) get(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "查询失败"})
 		return
 	}
-	c.JSON(http.StatusOK, toDTO(&m))
+	var eng *models.Engine
+	if m.EngineID > 0 {
+		var e models.Engine
+		if err := h.db.First(&e, m.EngineID).Error; err == nil {
+			eng = &e
+		}
+	}
+	c.JSON(http.StatusOK, toDTO(&m, eng))
 }
 
 type configReq struct {
 	Name                string `json:"name" binding:"required"`
-	URL                 string `json:"url" binding:"required"`
-	Token               string `json:"token"`
+	EngineID            uint   `json:"engine_id" binding:"required"`
 	RootPath            string `json:"root_path" binding:"required"`
 	TargetDirectory     string `json:"target_directory" binding:"required"`
 	DownloadEnabled     bool   `json:"download_enabled"`
@@ -112,24 +137,10 @@ type configReq struct {
 	UpdateMode          string `json:"update_mode" binding:"oneof=incremental full"`
 }
 
-// normalizeURL 统一 alist 地址：去尾部 /，无 http(s) 前缀时补 http://
-func normalizeURL(u string) string {
-	u = strings.TrimRight(strings.TrimSpace(u), "/")
-	if !strings.HasPrefix(u, "http://") && !strings.HasPrefix(u, "https://") {
-		u = "http://" + u
-	}
-	return u
-}
-
-// validateToken 用令牌验证 AList 连接（GET /api/me），成功返回用户名
-func validateToken(ctx context.Context, url, token string) (string, error) {
-	return alist.New(url, token).Validate(ctx)
-}
-
-// applyCommon 将请求写入模型（不含令牌，令牌在 create/update 中单独处理）
+// applyCommon 将请求写入模型（引擎在 create/update 中单独校验存在性）
 func (h *ConfigHandler) applyCommon(m *models.Config, req *configReq) {
 	m.Name = req.Name
-	m.URL = req.URL
+	m.EngineID = req.EngineID
 	m.RootPath = req.RootPath
 	m.TargetDirectory = req.TargetDirectory
 	m.DownloadEnabled = req.DownloadEnabled
@@ -144,33 +155,23 @@ func (h *ConfigHandler) create(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "参数不完整或不合法"})
 		return
 	}
-	token := strings.TrimSpace(req.Token)
-	if token == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "令牌不能为空，请从 AList 管理 - 设置 - 其他 中复制"})
-		return
-	}
-	req.URL = normalizeURL(req.URL)
-
-	// 验证令牌有效才保存，Username 存 /api/me 返回的用户名
-	username, err := validateToken(c.Request.Context(), req.URL, token)
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "令牌验证失败: " + err.Error()})
-		return
-	}
-	tokenEnc, err := util.Encrypt(h.cfg.SecretKey, token)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "令牌加密失败"})
+	// 校验引擎存在（引擎创建时已验证过令牌，此处不触发网络请求）
+	var eng models.Engine
+	if err := h.db.First(&eng, req.EngineID).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "所选引擎不存在，请刷新后重试"})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "查询引擎失败"})
 		return
 	}
 	var m models.Config
 	h.applyCommon(&m, &req)
-	m.TokenEnc = tokenEnc
-	m.Username = username
 	if err := h.db.Create(&m).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "创建配置失败"})
 		return
 	}
-	c.JSON(http.StatusOK, toDTO(&m))
+	c.JSON(http.StatusOK, toDTO(&m, &eng))
 }
 
 func (h *ConfigHandler) update(c *gin.Context) {
@@ -182,40 +183,29 @@ func (h *ConfigHandler) update(c *gin.Context) {
 	}
 	var m models.Config
 	if err := h.db.First(&m, id).Error; err != nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": "配置不存在"})
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "配置不存在"})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "查询失败"})
 		return
 	}
-	req.URL = normalizeURL(req.URL)
-	token := strings.TrimSpace(req.Token)
-
-	// 编辑保护：修改地址时必须提供新令牌（防通过改地址窃取令牌）
-	// 旧配置的 URL 可能未规范化（带尾 / 或缺 http://），对库中旧值同样规范化后再比较，避免误判为地址变更
-	if req.URL != normalizeURL(m.URL) && token == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "修改地址必须提供新令牌"})
+	// 校验引擎存在（引擎创建时已验证过令牌，此处不触发网络请求）
+	var eng models.Engine
+	if err := h.db.First(&eng, req.EngineID).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "所选引擎不存在，请刷新后重试"})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "查询引擎失败"})
 		return
 	}
 	h.applyCommon(&m, &req)
-
-	// 令牌非空 → 验证通过后覆盖；令牌为空且地址未变 → 保留原令牌与用户名
-	if token != "" {
-		username, err := validateToken(c.Request.Context(), req.URL, token)
-		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "令牌验证失败: " + err.Error()})
-			return
-		}
-		tokenEnc, err := util.Encrypt(h.cfg.SecretKey, token)
-		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "令牌加密失败"})
-			return
-		}
-		m.TokenEnc = tokenEnc
-		m.Username = username
-	}
 	if err := h.db.Save(&m).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "更新配置失败"})
 		return
 	}
-	c.JSON(http.StatusOK, toDTO(&m))
+	c.JSON(http.StatusOK, toDTO(&m, &eng))
 }
 
 func (h *ConfigHandler) delete(c *gin.Context) {
@@ -237,13 +227,21 @@ func (h *ConfigHandler) copy(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "配置不存在"})
 		return
 	}
+	// 引擎信息只读带出（engine_id 原样复制，与源配置共享引擎）
+	var eng *models.Engine
+	if src.EngineID > 0 {
+		var e models.Engine
+		if err := h.db.First(&e, src.EngineID).Error; err == nil {
+			eng = &e
+		}
+	}
 	src.ID = 0
 	src.Name = src.Name + " - 副本"
 	if err := h.db.Create(&src).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "复制失败"})
 		return
 	}
-	c.JSON(http.StatusOK, toDTO(&src))
+	c.JSON(http.StatusOK, toDTO(&src, eng))
 }
 
 type runReq struct {

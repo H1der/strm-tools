@@ -11,14 +11,26 @@ type User struct {
 	UpdatedAt    time.Time
 }
 
+// Engine alist/openlist 实例（地址+令牌），可被多个配置引用
+type Engine struct {
+	ID        uint   `gorm:"primaryKey"`
+	Name      string `gorm:"size:128"` // 备注名，如"主库-OpenList"
+	URL       string `gorm:"size:255"`
+	Username  string `gorm:"size:128"` // /api/me 返回的用户名（展示用）
+	TokenEnc  string `gorm:"size:512"` // AList 令牌 AES-256-GCM 密文
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
+
 // Config AList 配置（对应旧版 config 表）
 type Config struct {
 	ID                  uint   `gorm:"primaryKey"`
 	Name                string `gorm:"size:128"`
-	URL                 string `gorm:"size:255"`
-	Username            string `gorm:"size:128"` // /api/me 返回的用户名（展示用）
-	PasswordEnc         string `gorm:"size:512"` // 保留列，不再写入；旧库数据不动
-	TokenEnc            string `gorm:"size:512"` // AList 令牌 AES-256-GCM 密文
+	EngineID            uint   `gorm:"index"` // 引用的引擎（唯一真相）
+	URL                 string `gorm:"size:255"`    // 已迁至 engines，保留不读写
+	Username            string `gorm:"size:128"`    // 已迁至 engines，保留不读写
+	PasswordEnc         string `gorm:"size:512"`    // 保留列，不再写入；旧库数据不动
+	TokenEnc            string `gorm:"size:512"`    // 已迁至 engines，保留不读写
 	RootPath            string `gorm:"size:512"`
 	TargetDirectory     string `gorm:"size:512"`
 	DownloadEnabled     bool

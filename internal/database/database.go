@@ -41,6 +41,7 @@ func Init(cfg *config.Config) (*gorm.DB, error) {
 
 	if err := db.AutoMigrate(
 		&models.User{},
+		&models.Engine{},
 		&models.Config{},
 		&models.Settings{},
 		&models.Task{},
