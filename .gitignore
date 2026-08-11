@@ -1,4 +1,5 @@
 # 构建产物
+strm-tools.exe
 server.exe
 server
 web/node_modules/

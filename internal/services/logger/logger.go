@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"time"
 
-	"go-alist-strm/internal/models"
+	"strm-tools/internal/models"
 
 	"gorm.io/gorm"
 )

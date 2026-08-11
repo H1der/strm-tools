@@ -12,10 +12,10 @@ import (
 	"strings"
 	"time"
 
-	"go-alist-strm/internal/models"
-	"go-alist-strm/internal/services/logger"
-	"go-alist-strm/internal/services/runner"
-	"go-alist-strm/internal/services/strm"
+	"strm-tools/internal/models"
+	"strm-tools/internal/services/logger"
+	"strm-tools/internal/services/runner"
+	"strm-tools/internal/services/strm"
 
 	"gorm.io/gorm"
 )

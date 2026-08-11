@@ -6,10 +6,10 @@ import (
 	"os"
 	"strings"
 
-	"go-alist-strm/internal/config"
-	"go-alist-strm/internal/database"
-	"go-alist-strm/internal/models"
-	"go-alist-strm/internal/util"
+	"strm-tools/internal/config"
+	"strm-tools/internal/database"
+	"strm-tools/internal/models"
+	"strm-tools/internal/util"
 )
 
 // OldConfig 旧库 config 表行

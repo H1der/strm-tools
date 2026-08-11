@@ -4,7 +4,7 @@ import (
 	"net/http"
 	"strconv"
 
-	"go-alist-strm/internal/services/logger"
+	"strm-tools/internal/services/logger"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"

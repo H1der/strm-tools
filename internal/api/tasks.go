@@ -6,8 +6,8 @@ import (
 	"strings"
 	"time"
 
-	"go-alist-strm/internal/models"
-	"go-alist-strm/internal/services/scheduler"
+	"strm-tools/internal/models"
+	"strm-tools/internal/services/scheduler"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"

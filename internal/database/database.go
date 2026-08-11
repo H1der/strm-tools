@@ -4,8 +4,8 @@ import (
 	"os"
 	"path/filepath"
 
-	"go-alist-strm/internal/config"
-	"go-alist-strm/internal/models"
+	"strm-tools/internal/config"
+	"strm-tools/internal/models"
 
 	"github.com/glebarez/sqlite"
 	"gorm.io/driver/postgres"

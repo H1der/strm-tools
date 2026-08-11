@@ -4,10 +4,10 @@ import (
 	"errors"
 	"net/http"
 
-	"go-alist-strm/internal/auth"
-	"go-alist-strm/internal/config"
-	"go-alist-strm/internal/models"
-	"go-alist-strm/internal/util"
+	"strm-tools/internal/auth"
+	"strm-tools/internal/config"
+	"strm-tools/internal/models"
+	"strm-tools/internal/util"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"

@@ -101,7 +101,7 @@ func DownloadFile(t *Task) (bool, error) {
 		return false, err
 	}
 	req.SetBasicAuth(t.User, t.Pass)
-	req.Header.Set("User-Agent", "go-alist-strm/0.1")
+	req.Header.Set("User-Agent", "strm-tools/0.1")
 
 	resp, err := hc.Do(req)
 	if err != nil {

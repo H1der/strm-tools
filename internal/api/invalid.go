@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"strconv"
 
-	"go-alist-strm/internal/models"
+	"strm-tools/internal/models"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"

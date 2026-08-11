@@ -7,14 +7,14 @@ import (
 	"sync"
 	"time"
 
-	"go-alist-strm/internal/alist"
-	"go-alist-strm/internal/config"
-	"go-alist-strm/internal/models"
-	"go-alist-strm/internal/services/download"
-	"go-alist-strm/internal/services/logger"
-	"go-alist-strm/internal/services/strm"
-	"go-alist-strm/internal/util"
-	"go-alist-strm/internal/webdav"
+	"strm-tools/internal/alist"
+	"strm-tools/internal/config"
+	"strm-tools/internal/models"
+	"strm-tools/internal/services/download"
+	"strm-tools/internal/services/logger"
+	"strm-tools/internal/services/strm"
+	"strm-tools/internal/util"
+	"strm-tools/internal/webdav"
 
 	"gorm.io/gorm"
 )

@@ -1,7 +1,7 @@
 <template>
   <div class="auth-page">
     <el-card class="auth-card">
-      <template #header><h2 style="text-align: center">alist-strm 管理</h2></template>
+      <template #header><h2 style="text-align: center">strm-tools</h2></template>
       <el-form :model="form" @keyup.enter="submit" label-width="70px">
         <el-form-item label="用户名">
           <el-input v-model="form.username" placeholder="请输入用户名" />

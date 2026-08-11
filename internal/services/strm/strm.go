@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"go-alist-strm/internal/webdav"
+	"strm-tools/internal/webdav"
 )
 
 // Settings 脚本级配置（视频/字幕/图片/元数据格式 + 大小阈值）

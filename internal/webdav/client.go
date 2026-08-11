@@ -48,7 +48,7 @@ func (c *Client) List(ctx context.Context, path string) ([]Entry, error) {
 	}
 	req.Header.Set("Depth", "1")
 	req.Header.Set("Content-Type", "application/xml")
-	req.Header.Set("User-Agent", "go-alist-strm/0.1")
+	req.Header.Set("User-Agent", "strm-tools/0.1")
 	req.SetBasicAuth(c.username, c.password)
 
 	resp, err := c.hc.Do(req)

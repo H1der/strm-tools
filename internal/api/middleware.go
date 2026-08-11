@@ -4,7 +4,7 @@ import (
 	"net/http"
 	"strings"
 
-	"go-alist-strm/internal/auth"
+	"strm-tools/internal/auth"
 
 	"github.com/gin-gonic/gin"
 )

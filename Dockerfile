@@ -14,11 +14,11 @@ RUN go mod download
 COPY cmd/ ./cmd/
 COPY internal/ ./internal/
 COPY web/dist ./web/dist
-RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /server ./cmd/server
+RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /strm-tools ./cmd/server
 
 # ---- 运行层 ----
 FROM gcr.io/distroless/static-debian12:nonroot
-COPY --from=go-build /server /server
+COPY --from=go-build /strm-tools /strm-tools
 EXPOSE 8080
 VOLUME ["/config"]
-ENTRYPOINT ["/server"]
+ENTRYPOINT ["/strm-tools"]

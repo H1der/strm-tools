@@ -4,9 +4,9 @@ import (
 	"fmt"
 	"time"
 
-	"go-alist-strm/internal/models"
-	"go-alist-strm/internal/services/runner"
-	"go-alist-strm/internal/services/validator"
+	"strm-tools/internal/models"
+	"strm-tools/internal/services/runner"
+	"strm-tools/internal/services/validator"
 
 	"github.com/robfig/cron/v3"
 	"gorm.io/gorm"

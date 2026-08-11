@@ -1,4 +1,4 @@
-# go-alist-strm
+# strm-tools
 
 用 Go (Gin) + Vue 重写的 alist-strm：遍历 alist 的 WebDAV 目录生成 `.strm` 文件，支持可选下载、定时任务、STRM 校验。
 

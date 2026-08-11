@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"go-alist-strm/internal/services/logger"
+	"strm-tools/internal/services/logger"
 
 	"github.com/gin-gonic/gin"
 )

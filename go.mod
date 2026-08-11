@@ -1,4 +1,4 @@
-module go-alist-strm
+module strm-tools
 
 go 1.26.2
 
@@ -11,7 +11,6 @@ require (
 	golang.org/x/crypto v0.54.0
 	gorm.io/driver/postgres v1.6.2
 	gorm.io/gorm v1.31.2
-	modernc.org/sqlite v1.56.0
 )
 
 require (
@@ -57,4 +56,5 @@ require (
 	modernc.org/libc v1.74.4 // indirect
 	modernc.org/mathutil v1.7.1 // indirect
 	modernc.org/memory v1.11.0 // indirect
+	modernc.org/sqlite v1.56.0 // indirect
 )
