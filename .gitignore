@@ -15,3 +15,6 @@ testdata/
 # IDE
 .idea/
 .vscode/
+
+# 编辑器备份
+*~
