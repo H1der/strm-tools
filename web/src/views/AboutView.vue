@@ -2,7 +2,7 @@
   <el-card>
     <template #header><span>ℹ️ 关于</span></template>
     <el-descriptions :column="1" border style="max-width: 480px">
-      <el-descriptions-item label="项目">strm-tools（Gin + Vue 重写版）</el-descriptions-item>
+      <el-descriptions-item label="项目">strm-tools</el-descriptions-item>
       <el-descriptions-item label="本地版本">{{ localVersion }}</el-descriptions-item>
       <el-descriptions-item label="上游版本">
         <span v-if="latest">{{ latest }}</span>
