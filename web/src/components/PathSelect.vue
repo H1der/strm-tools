@@ -51,17 +51,22 @@ const popRef = ref<{ hide: () => void }>()
 const rootNode = { name: props.rootLabel, path: '', is_dir: true, isLeaf: false }
 
 // 懒加载子目录：展开节点 → browse(path) 取子目录
+// 注意：返回条目必须显式标记 isLeaf（目录 isLeaf=false 才显示展开箭头并可继续懒加载；
+// el-tree 对无 children 字段的数据默认视为叶子，会导致目录无法展开）
 async function loadNode(node: any, resolve: any) {
   const path = node.level === 0 ? '' : node.data.path
   try {
-    resolve(await props.browse(path))
+    const entries = await props.browse(path)
+    resolve(entries.map((e) => ({ ...e, isLeaf: !e.is_dir })))
   } catch (e) {
     resolve([]) // 错误信息已由拦截器提示
   }
 }
 
 // 选中目录 → 回填路径并关闭弹层（非受控 popover 用 ref.hide()）
+// 根节点(path='')无实际意义，点击时不选中、只作为展开入口
 function onSelect(data: any) {
+  if (!data.path) return
   emit('update:modelValue', data.path)
   popRef.value?.hide()
 }
