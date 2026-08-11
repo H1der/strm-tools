@@ -1,10 +1,11 @@
 <template>
+  <!-- 注意：不能用受控 :visible + trigger="click"（Element Plus 受控模式下点击不切换显隐，
+       见 issue #5897），改用非受控 + ref.hide() 手动关闭 -->
   <el-popover
-    :visible="visible"
+    ref="popRef"
     :width="320"
     placement="bottom-start"
     trigger="click"
-    @update:visible="visible = $event"
   >
     <template #reference>
       <el-input :model-value="modelValue" readonly :placeholder="placeholder" />
@@ -45,7 +46,7 @@ const props = withDefaults(
 
 const emit = defineEmits<{ (e: 'update:modelValue', value: string): void }>()
 
-const visible = ref(false)
+const popRef = ref<{ hide: () => void }>()
 // 根节点 path=''：展开时调 browse('')（远程 = 引擎根目录，本地 = 盘符列表/根目录子目录）
 const rootNode = { name: props.rootLabel, path: '', is_dir: true, isLeaf: false }
 
@@ -59,9 +60,9 @@ async function loadNode(node: any, resolve: any) {
   }
 }
 
-// 选中目录 → 回填路径并关闭弹层
+// 选中目录 → 回填路径并关闭弹层（非受控 popover 用 ref.hide()）
 function onSelect(data: any) {
   emit('update:modelValue', data.path)
-  visible.value = false
+  popRef.value?.hide()
 }
 </script>
