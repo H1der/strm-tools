@@ -3,14 +3,14 @@ services:
     build: .
     container_name: strm-tools
     ports:
-      - "8080:8080"
+      - "6000:6000"
     volumes:
       - ./config:/config
     environment:
       - DB_TYPE=${DB_TYPE:-sqlite}
       - DSN=${DSN:-/config/config.db}
       - SECRET_KEY=${SECRET_KEY:-}
-      - PORT=8080
+      - PORT=6000
       - CONFIG_DIR=/config
       - TZ=Asia/Shanghai
     restart: unless-stopped

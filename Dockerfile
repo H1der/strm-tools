@@ -19,6 +19,6 @@ RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /strm-tools ./cmd/serv
 # ---- 运行层 ----
 FROM gcr.io/distroless/static-debian12:nonroot
 COPY --from=go-build /strm-tools /strm-tools
-EXPOSE 8080
+EXPOSE 6000
 VOLUME ["/config"]
 ENTRYPOINT ["/strm-tools"]
