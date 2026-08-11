@@ -2,6 +2,7 @@ package scheduler
 
 import (
 	"fmt"
+	"sync"
 	"time"
 
 	"strm-tools/internal/models"
@@ -18,6 +19,8 @@ type Service struct {
 	cron *cron.Cron
 	run  *runner.Runner
 	val  *validator.Service
+
+	mu   sync.RWMutex            // 保护 ids/next 两个 map（并发请求下注册/注销互斥）
 	ids  map[string]cron.EntryID // taskID -> cron entry id
 	next map[string]time.Time    // taskID -> 下次执行时间
 }
@@ -132,11 +135,15 @@ func (s *Service) register(t *models.Task) {
 		})
 		return
 	}
+	s.mu.Lock()
 	s.ids[t.ID] = id
 	s.next[t.ID] = s.cron.Entry(id).Next
+	s.mu.Unlock()
 }
 
 func (s *Service) unregister(taskID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if id, ok := s.ids[taskID]; ok {
 		s.cron.Remove(id)
 		delete(s.ids, taskID)
@@ -150,7 +157,10 @@ func (s *Service) refreshNextRun(t *models.Task) {
 		s.db.Model(t).Update("next_run_at", nil)
 		return
 	}
-	if next, ok := s.next[t.ID]; ok {
+	s.mu.RLock()
+	next, ok := s.next[t.ID]
+	s.mu.RUnlock()
+	if ok {
 		s.db.Model(t).Update("next_run_at", next)
 	}
 }

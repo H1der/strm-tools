@@ -82,8 +82,11 @@ func TestLocalFSPathTraversal(t *testing.T) {
 	}
 
 	r, token := newTestRouter(t, nil, nil)
+	// 注意：不能用 filepath.Join 拼接（Join 会先 Clean 掉 .. 段），
+	// 必须发送含字面 .. 段的原始路径，才能真正验证服务端 sanitizeLocalPath 的 Clean 归一化。
 	// target/../other → Clean 后 = other；返回的必须是 other 的内容，且 path 已规范化
-	w := doReq(r, http.MethodGet, "/api/local-fs?path="+url.QueryEscape(filepath.Join(target, "..", "other")), token, nil)
+	rawPath := target + string(filepath.Separator) + ".." + string(filepath.Separator) + "other"
+	w := doReq(r, http.MethodGet, "/api/local-fs?path="+url.QueryEscape(rawPath), token, nil)
 	if w.Code != http.StatusOK {
 		t.Fatalf("应返回 200，实际 %d: %s", w.Code, w.Body.String())
 	}
