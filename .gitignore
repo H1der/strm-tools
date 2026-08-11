@@ -1,0 +1,17 @@
+# 构建产物
+server.exe
+server
+web/node_modules/
+cmd/server/webdist/
+
+# 运行时数据
+config/
+*.db
+*.db-journal
+
+# 测试产物
+testdata/
+
+# IDE
+.idea/
+.vscode/

@@ -1,0 +1,27 @@
+services:
+  app:
+    build: .
+    container_name: go-alist-strm
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./config:/config
+    environment:
+      - DB_TYPE=${DB_TYPE:-sqlite}
+      - DSN=${DSN:-/config/config.db}
+      - SECRET_KEY=${SECRET_KEY:-}
+      - PORT=8080
+      - CONFIG_DIR=/config
+      - TZ=Asia/Shanghai
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "/server", "health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  # 可选：启用 Redis 缓存（uncomment 并设置 REDIS_ADDR）
+  # redis:
+  #   image: redis:7-alpine
+  #   container_name: go-alist-strm-redis
+  #   restart: unless-stopped

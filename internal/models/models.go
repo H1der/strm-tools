@@ -1,0 +1,88 @@
+package models
+
+import "time"
+
+// User 单用户账号（保留多用户扩展性）
+type User struct {
+	ID           uint   `gorm:"primaryKey"`
+	Username     string `gorm:"uniqueIndex;size:64"`
+	PasswordHash string `gorm:"size:255"`
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
+}
+
+// Config WebDAV 配置（对应旧版 config 表）
+type Config struct {
+	ID                  uint   `gorm:"primaryKey"`
+	Name                string `gorm:"size:128"`
+	URL                 string `gorm:"size:255"`
+	Username            string `gorm:"size:128"`
+	PasswordEnc         string `gorm:"size:512"` // AES-256-GCM 密文
+	RootPath            string `gorm:"size:512"`
+	TargetDirectory     string `gorm:"size:512"`
+	DownloadEnabled     bool
+	DownloadMinInterval int  // 秒
+	DownloadMaxInterval int  // 秒
+	UpdateMode          string `gorm:"size:16"` // incremental | full
+	CreatedAt           time.Time
+	UpdatedAt           time.Time
+}
+
+// Settings 脚本级设置（单行，对应旧版 user_config 的脚本配置部分）
+type Settings struct {
+	ID              uint `gorm:"primaryKey"`
+	VideoFormats    string `gorm:"size:255"` // 逗号分隔
+	SubtitleFormats string `gorm:"size:255"`
+	ImageFormats    string `gorm:"size:255"`
+	MetadataFormats string `gorm:"size:255"`
+	SizeThresholdMB int
+	UpdatedAt       time.Time
+}
+
+// Task 定时任务（对应旧版 cron 任务，DB 持久化）
+type Task struct {
+	ID            string `gorm:"primaryKey;size:36"` // uuid
+	Name          string `gorm:"size:128"`
+	ConfigID      uint   `gorm:"index"`
+	TaskMode      string `gorm:"size:32"` // strm_creation | strm_validation_quick | strm_validation_slow
+	CronExpr      string `gorm:"size:64"`
+	IntervalType  string `gorm:"size:16"` // minute|hourly|daily|weekly|monthly|custom
+	IntervalValue string `gorm:"size:8"`
+	Enabled       bool
+	LastRunAt     *time.Time
+	NextRunAt     *time.Time
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
+}
+
+// TaskRun 任务运行记录
+type TaskRun struct {
+	ID         uint   `gorm:"primaryKey"`
+	TaskID     string `gorm:"index;size:36"`
+	ConfigID   uint   `gorm:"index"`
+	StartedAt  time.Time
+	FinishedAt *time.Time
+	Status     string `gorm:"size:16"` // running | success | failed
+	Error      string `gorm:"type:text"`
+}
+
+// Log 运行日志（DB 化，分页查询）
+type Log struct {
+	ID        uint   `gorm:"primaryKey"`
+	ConfigID  uint   `gorm:"index"`
+	TaskID    string `gorm:"index;size:36"`
+	RunID     uint   `gorm:"index"`
+	Level     string `gorm:"size:8"`
+	Message   string `gorm:"type:text"`
+	CreatedAt time.Time
+}
+
+// InvalidTree STRM 失效目录树（对应旧版 invalid_file_trees/*.json）
+type InvalidTree struct {
+	ID        uint   `gorm:"primaryKey"`
+	ConfigID  uint   `gorm:"index"`
+	Directory string `gorm:"size:512"`
+	Reason    string `gorm:"size:255"`
+	TreeJSON  string `gorm:"type:text"`
+	CreatedAt time.Time
+}
