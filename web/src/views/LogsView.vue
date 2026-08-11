@@ -4,8 +4,8 @@
       <div style="display: flex; justify-content: space-between; align-items: center">
         <span>📄 运行日志</span>
         <div style="display: flex; gap: 8px">
-          <el-select v-model="configId" placeholder="全部配置" clearable style="width: 200px" @change="load(true)">
-            <el-option v-for="c in configs" :key="c.id" :label="`${c.id} - ${c.name}`" :value="c.id" />
+          <el-select v-model="taskId" placeholder="全部任务" clearable filterable style="width: 260px" @change="load(true)">
+            <el-option v-for="t in tasks" :key="t.id" :label="t.name" :value="t.id" />
           </el-select>
           <el-button size="small" @click="load(true)">刷新</el-button>
         </div>
@@ -14,7 +14,9 @@
 
     <el-table :data="logs" size="small" border stripe>
       <el-table-column prop="id" label="ID" width="70" />
-      <el-table-column prop="config_id" label="配置" width="70" />
+      <el-table-column label="任务" width="220" show-overflow-tooltip>
+        <template #default="{ row }">{{ taskName(row.task_id) || row.task_id || '-' }}</template>
+      </el-table-column>
       <el-table-column label="级别" width="80">
         <template #default="{ row }">
           <el-tag :type="row.level === 'error' ? 'danger' : 'info'" size="small">{{ row.level }}</el-tag>
@@ -37,14 +39,18 @@
 import { onMounted, ref } from 'vue'
 import api from '../api'
 
-const configs = ref<any[]>([])
+const tasks = ref<any[]>([])
 const logs = ref<any[]>([])
-const configId = ref<number | undefined>()
+const taskId = ref<string | undefined>()
 const beforeId = ref(0)
 const hasMore = ref(false)
 
 function fmt(s?: string) {
   return s ? new Date(s).toLocaleString('zh-CN', { hour12: false }) : '-'
+}
+
+function taskName(id: string) {
+  return tasks.value.find((t) => t.id === id)?.name || ''
 }
 
 async function load(reset: boolean) {
@@ -53,7 +59,7 @@ async function load(reset: boolean) {
     logs.value = []
   }
   const params: any = { page_size: 100 }
-  if (configId.value) params.config_id = configId.value
+  if (taskId.value) params.task_id = taskId.value
   if (beforeId.value) params.before_id = beforeId.value
   const res = await api.get('/api/logs', { params })
   if (res.data.length === 0) {
@@ -70,8 +76,8 @@ async function loadMore() {
 }
 
 onMounted(async () => {
-  const c = await api.get('/api/configs')
-  configs.value = c.data
+  const t = await api.get('/api/tasks')
+  tasks.value = t.data
   load(true)
 })
 </script>

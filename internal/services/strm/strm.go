@@ -8,7 +8,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -57,21 +56,21 @@ type RunnerStats struct {
 
 // CacheStore 目录树缓存读写（文件缓存默认；Redis 可选接入点）
 type CacheStore interface {
-	Load(configID uint) (*[]TreeEntry, error)
-	Save(configID uint, tree *[]TreeEntry) error
+	Load(taskID string) (*[]TreeEntry, error)
+	Save(taskID string, tree *[]TreeEntry) error
 }
 
-// FileCacheStore 文件缓存：{CONFIG_DIR}/cache/webdav_directory_cache_{config_id}.json
+// FileCacheStore 文件缓存：{CONFIG_DIR}/cache/webdav_directory_cache_{task_id}.json
 type FileCacheStore struct {
 	CacheDir string
 }
 
-func (s *FileCacheStore) cachePath(configID uint) string {
-	return filepath.Join(s.CacheDir, "webdav_directory_cache_"+strconv.FormatUint(uint64(configID), 10)+".json")
+func (s *FileCacheStore) cachePath(taskID string) string {
+	return filepath.Join(s.CacheDir, "webdav_directory_cache_"+taskID+".json")
 }
 
-func (s *FileCacheStore) Load(configID uint) (*[]TreeEntry, error) {
-	data, err := os.ReadFile(s.cachePath(configID))
+func (s *FileCacheStore) Load(taskID string) (*[]TreeEntry, error) {
+	data, err := os.ReadFile(s.cachePath(taskID))
 	if err != nil {
 		return nil, err
 	}
@@ -82,7 +81,7 @@ func (s *FileCacheStore) Load(configID uint) (*[]TreeEntry, error) {
 	return &tree, nil
 }
 
-func (s *FileCacheStore) Save(configID uint, tree *[]TreeEntry) error {
+func (s *FileCacheStore) Save(taskID string, tree *[]TreeEntry) error {
 	if err := os.MkdirAll(s.CacheDir, 0o777); err != nil {
 		return err
 	}
@@ -90,7 +89,7 @@ func (s *FileCacheStore) Save(configID uint, tree *[]TreeEntry) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(s.cachePath(configID), data, 0o777)
+	return os.WriteFile(s.cachePath(taskID), data, 0o777)
 }
 
 // CompareTrees 比较两个目录树（原版 compare_directory_trees 语义）

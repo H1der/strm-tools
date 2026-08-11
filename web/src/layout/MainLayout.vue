@@ -14,9 +14,8 @@
         active-text-color="#409eff"
         style="height: calc(100% - 56px)"
       >
-        <el-menu-item index="/configs">📁 配置管理</el-menu-item>
         <el-menu-item index="/engines">🔌 引擎管理</el-menu-item>
-        <el-menu-item index="/tasks">⏰ 定时任务</el-menu-item>
+        <el-menu-item index="/tasks">⏰ 任务管理</el-menu-item>
         <el-menu-item index="/logs">📄 运行日志</el-menu-item>
         <el-menu-item index="/invalid">⚠️ STRM 校验</el-menu-item>
         <el-menu-item index="/settings">⚙️ 系统设置</el-menu-item>

@@ -42,7 +42,7 @@ async function submit() {
   try {
     await auth.login(form.username, form.password)
     ElMessage.success('登录成功')
-    router.push('/configs')
+    router.push('/tasks')
   } catch (e) {
     /* 拦截器已提示 */
   } finally {

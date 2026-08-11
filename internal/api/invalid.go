@@ -35,18 +35,18 @@ func (h *InvalidHandler) list(c *gin.Context) {
 	}
 	out := make([]gin.H, 0, len(items))
 	for _, it := range items {
-		var cfg models.Config
-		cfgName := ""
-		if err := h.db.Select("name").First(&cfg, it.ConfigID).Error; err == nil {
-			cfgName = cfg.Name
+		var task models.Task
+		taskName := ""
+		if err := h.db.Select("name").First(&task, "id = ?", it.TaskID).Error; err == nil {
+			taskName = task.Name
 		}
 		out = append(out, gin.H{
-			"id":            it.ID,
-			"config_id":     it.ConfigID,
-			"config_name":   cfgName,
-			"directory":     it.Directory,
-			"reason":        it.Reason,
-			"created_at":    it.CreatedAt,
+			"id":         it.ID,
+			"task_id":    it.TaskID,
+			"task_name":  taskName,
+			"directory":  it.Directory,
+			"reason":     it.Reason,
+			"created_at": it.CreatedAt,
 		})
 	}
 	c.JSON(http.StatusOK, out)

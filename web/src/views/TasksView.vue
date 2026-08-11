@@ -2,35 +2,40 @@
   <el-card>
     <template #header>
       <div style="display: flex; justify-content: space-between; align-items: center">
-        <span>⏰ 定时任务</span>
+        <span>⏰ 任务管理</span>
         <el-button type="primary" size="small" @click="openCreate">新建任务</el-button>
       </div>
     </template>
 
     <el-table :data="tasks" border stripe>
       <el-table-column prop="name" label="任务名" min-width="130" />
-      <el-table-column prop="interval_desc" label="执行间隔" min-width="110" />
-      <el-table-column prop="cron_expr" label="Cron" min-width="120" />
-      <el-table-column prop="config_id" label="配置ID" width="80" />
-      <el-table-column label="模式" width="140">
-        <template #default="{ row }">
-          {{ modeText(row.task_mode) }}
-        </template>
+      <el-table-column label="引擎" min-width="110" show-overflow-tooltip>
+        <template #default="{ row }">{{ row.engine_name || '-' }}</template>
       </el-table-column>
-      <el-table-column label="状态" width="80">
+      <el-table-column label="远程路径" min-width="130" show-overflow-tooltip>
+        <template #default="{ row }">{{ row.root_path || '-' }}</template>
+      </el-table-column>
+      <el-table-column label="模式" width="120">
+        <template #default="{ row }">{{ modeText(row.task_mode) }}</template>
+      </el-table-column>
+      <el-table-column label="校验目标" min-width="110" show-overflow-tooltip>
+        <template #default="{ row }">{{ row.target_task_name || '-' }}</template>
+      </el-table-column>
+      <el-table-column prop="interval_desc" label="间隔" min-width="90" />
+      <el-table-column label="状态" width="70">
         <template #default="{ row }">
           <el-tag :type="row.enabled ? 'success' : 'info'" size="small">
             {{ row.enabled ? '启用' : '停用' }}
           </el-tag>
         </template>
       </el-table-column>
-      <el-table-column label="上次执行" width="160">
+      <el-table-column label="上次执行" width="155">
         <template #default="{ row }">{{ fmt(row.last_run_at) }}</template>
       </el-table-column>
-      <el-table-column label="下次执行" width="160">
+      <el-table-column label="下次执行" width="155">
         <template #default="{ row }">{{ fmt(row.next_run_at) }}</template>
       </el-table-column>
-      <el-table-column label="操作" width="220" fixed="right">
+      <el-table-column label="操作" width="200" fixed="right">
         <template #default="{ row }">
           <el-button size="small" type="primary" @click="runNow(row)">立即运行</el-button>
           <el-button size="small" @click="openEdit(row)">编辑</el-button>
@@ -43,9 +48,8 @@
       <template #header><span>📋 最近运行记录</span></template>
       <el-table :data="runs" size="small" border>
         <el-table-column prop="id" label="ID" width="60" />
-        <el-table-column prop="task_name" label="任务" min-width="110" />
-        <el-table-column prop="config_name" label="配置" min-width="110" />
-        <el-table-column label="开始" width="160">
+        <el-table-column prop="task_name" label="任务" min-width="120" />
+        <el-table-column label="开始" width="155">
           <template #default="{ row }">{{ fmt(row.started_at) }}</template>
         </el-table-column>
         <el-table-column label="状态" width="90">
@@ -59,23 +63,69 @@
       </el-table>
     </el-card>
 
-    <el-dialog v-model="dialogVisible" :title="editing ? '编辑任务' : '新建任务'" width="520px">
-      <el-form :model="form" label-width="100px">
+    <el-dialog v-model="dialogVisible" :title="editing ? '编辑任务' : '新建任务'" width="640px">
+      <el-form :model="form" label-width="110px">
         <el-form-item label="任务名" required>
-          <el-input v-model="form.name" />
+          <el-input v-model="form.name" placeholder="如：移动云盘-电视剧" />
         </el-form-item>
-        <el-form-item label="配置ID" required>
-          <el-select v-model="form.config_id" placeholder="选择配置" style="width: 100%">
-            <el-option v-for="c in configs" :key="c.id" :label="`${c.id} - ${c.name}`" :value="c.id" />
-          </el-select>
-        </el-form-item>
-        <el-form-item label="任务模式">
-          <el-select v-model="form.task_mode" style="width: 100%">
+        <el-form-item label="任务模式" required>
+          <el-select v-model="form.task_mode" style="width: 100%" @change="onModeChange">
             <el-option label="STRM 生成" value="strm_creation" />
             <el-option label="STRM 快速校验" value="strm_validation_quick" />
             <el-option label="STRM 慢速校验" value="strm_validation_slow" />
           </el-select>
         </el-form-item>
+
+        <!-- STRM 生成：引擎 + 目录树 + 输出 + 下载 + 更新模式 -->
+        <template v-if="isCreation">
+          <el-form-item label="引擎" required>
+            <el-select v-model="form.engine_id" placeholder="选择引擎" style="width: 100%" @change="onEngineChange">
+              <el-option v-for="e in engines" :key="e.id" :label="`${e.name} (${e.url})`" :value="e.id" />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="远程路径" required>
+            <el-tree
+              v-if="form.engine_id"
+              :key="'tree-' + form.engine_id"
+              :data="[rootNode]"
+              lazy
+              :load="loadDir"
+              :props="{ label: 'name', isLeaf: 'isLeaf' }"
+              node-key="path"
+              highlight-current
+              :expand-on-click-node="false"
+              style="width: 100%; border: 1px solid #dcdfe6; border-radius: 4px; padding: 8px; max-height: 240px; overflow: auto"
+              @node-click="onDirSelect"
+            />
+            <div v-if="form.root_path" style="margin-top: 6px; font-size: 12px; color: #409eff">
+              已选择：{{ form.root_path }}
+            </div>
+          </el-form-item>
+          <el-form-item label="输出目录" required>
+            <el-input v-model="form.target_directory" placeholder="/netdisk/strm-link/Tmp/分类（本地路径，手写）" />
+          </el-form-item>
+          <el-form-item label="下载功能">
+            <el-switch v-model="form.download_enabled" />
+          </el-form-item>
+          <el-form-item label="下载间隔(s)">
+            <el-input-number v-model="form.download_min_interval" :min="0" :max="3600" /> ~
+            <el-input-number v-model="form.download_max_interval" :min="0" :max="3600" />
+          </el-form-item>
+          <el-form-item label="更新模式">
+            <el-radio-group v-model="form.update_mode">
+              <el-radio value="incremental">增量</el-radio>
+              <el-radio value="full">全量</el-radio>
+            </el-radio-group>
+          </el-form-item>
+        </template>
+
+        <!-- 校验任务：校验目标 -->
+        <el-form-item v-else label="校验目标" required>
+          <el-select v-model="form.target_task_id" placeholder="选择生成任务" style="width: 100%">
+            <el-option v-for="t in creationTasks" :key="t.id" :label="t.name" :value="t.id" />
+          </el-select>
+        </el-form-item>
+
         <el-form-item label="间隔类型">
           <el-select v-model="form.interval_type" style="width: 100%">
             <el-option label="分钟" value="minute" />
@@ -115,8 +165,18 @@ import api from '../api'
 interface TaskRow {
   id: string
   name: string
-  config_id: number
+  engine_id: number
+  engine_name: string
+  engine_url: string
+  root_path: string
+  target_directory: string
+  download_enabled: boolean
+  download_min_interval: number
+  download_max_interval: number
+  update_mode: string
   task_mode: string
+  target_task_id: string
+  target_task_name: string
   interval_type: string
   interval_value: string
   cron_expr: string
@@ -126,15 +186,24 @@ interface TaskRow {
 }
 
 const tasks = ref<TaskRow[]>([])
-const configs = ref<any[]>([])
+const engines = ref<any[]>([])
 const runs = ref<any[]>([])
 const dialogVisible = ref(false)
 const editing = ref<string | null>(null)
 const saving = ref(false)
+
 const form = reactive({
-  id: '', name: '', config_id: 0, task_mode: 'strm_creation', interval_type: 'daily',
-  interval_value: 1, cron_expr: '', enabled: true,
+  id: '', name: '', task_mode: 'strm_creation',
+  engine_id: 0, root_path: '', target_directory: '',
+  download_enabled: false, download_min_interval: 0, download_max_interval: 1,
+  update_mode: 'incremental', target_task_id: '',
+  interval_type: 'daily', interval_value: 1, cron_expr: '', enabled: true,
 })
+
+const isCreation = computed(() => form.task_mode === 'strm_creation')
+const creationTasks = computed(() => tasks.value.filter((t) => t.task_mode === 'strm_creation'))
+// 目录树根节点（path='' 即引擎根目录），懒加载子目录
+const rootNode = { name: '/', path: '', isLeaf: false }
 
 const intervalHint = computed(() => {
   const v = Number(form.interval_value)
@@ -157,26 +226,71 @@ function fmt(s?: string) {
 }
 
 async function load() {
-  const [t, c, r] = await Promise.all([
+  const [t, e, r] = await Promise.all([
     api.get('/api/tasks'),
-    api.get('/api/configs'),
+    api.get('/api/engines'),
     api.get('/api/task-runs'),
   ])
   tasks.value = t.data
-  configs.value = c.data
+  engines.value = e.data
   runs.value = r.data
+}
+
+// 懒加载目录：展开节点时请求引擎目录，只返回目录项
+async function loadDir(node: any, resolve: any) {
+  const path = node.level === 0 ? '' : node.data.path
+  if (!form.engine_id) {
+    resolve([])
+    return
+  }
+  try {
+    const res = await api.get(`/api/engines/${form.engine_id}/fs`, { params: { path } })
+    resolve(res.data.entries)
+  } catch (e) {
+    resolve([]) // 错误信息已由拦截器提示（令牌失效/引擎不可达）
+  }
+}
+
+// 选中目录 → 回填 /dav + path
+function onDirSelect(data: any) {
+  form.root_path = '/dav' + data.path
+}
+
+// 引擎切换：重置已选路径（树随 :key 重新挂载）
+function onEngineChange() {
+  form.root_path = ''
+}
+
+// 模式切换：清理另一侧字段
+function onModeChange() {
+  if (isCreation.value) {
+    form.target_task_id = ''
+  } else {
+    form.engine_id = 0
+    form.root_path = ''
+    form.target_directory = ''
+  }
 }
 
 function openCreate() {
   editing.value = null
-  Object.assign(form, { id: '', name: '', config_id: 0, task_mode: 'strm_creation', interval_type: 'daily', interval_value: 1, cron_expr: '', enabled: true })
+  Object.assign(form, {
+    id: '', name: '', task_mode: 'strm_creation', engine_id: 0, root_path: '',
+    target_directory: '', download_enabled: false, download_min_interval: 0,
+    download_max_interval: 1, update_mode: 'incremental', target_task_id: '',
+    interval_type: 'daily', interval_value: 1, cron_expr: '', enabled: true,
+  })
   dialogVisible.value = true
 }
 
 function openEdit(row: TaskRow) {
   editing.value = row.id
   Object.assign(form, {
-    id: row.id, name: row.name, config_id: row.config_id, task_mode: row.task_mode,
+    id: row.id, name: row.name, task_mode: row.task_mode,
+    engine_id: row.engine_id, root_path: row.root_path, target_directory: row.target_directory,
+    download_enabled: row.download_enabled,
+    download_min_interval: row.download_min_interval, download_max_interval: row.download_max_interval,
+    update_mode: row.update_mode || 'incremental', target_task_id: row.target_task_id || '',
     interval_type: row.interval_type, interval_value: Number(row.interval_value) || 1,
     cron_expr: row.cron_expr, enabled: row.enabled,
   })
@@ -184,8 +298,25 @@ function openEdit(row: TaskRow) {
 }
 
 async function save() {
-  if (!form.name || !form.config_id) {
-    ElMessage.warning('请填写任务名并选择配置')
+  if (!form.name) {
+    ElMessage.warning('请填写任务名')
+    return
+  }
+  if (isCreation.value) {
+    if (!form.engine_id) {
+      ElMessage.warning('请选择引擎')
+      return
+    }
+    if (!form.root_path) {
+      ElMessage.warning('请在目录树中选择远程路径')
+      return
+    }
+    if (!form.target_directory) {
+      ElMessage.warning('请填写输出目录')
+      return
+    }
+  } else if (!form.target_task_id) {
+    ElMessage.warning('请选择校验目标（生成任务）')
     return
   }
   saving.value = true
@@ -214,7 +345,7 @@ async function runNow(row: TaskRow) {
 }
 
 async function remove(row: TaskRow) {
-  await ElMessageBox.confirm(`确定删除任务「${row.name}」？`, '确认删除', { type: 'warning' })
+  await ElMessageBox.confirm(`确定删除任务「${row.name}」？相关运行记录/日志/失效记录将一并删除。`, '确认删除', { type: 'warning' })
   await api.delete(`/api/tasks/${row.id}`)
   ElMessage.success('已删除')
   load()

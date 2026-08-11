@@ -19,13 +19,13 @@ import (
 	"gorm.io/gorm"
 )
 
-// Runner 执行一次配置的完整流程（原版 main.py process_with_cache）
+// Runner 执行一次任务的完整流程（原版 main.py process_with_cache）
 type Runner struct {
 	db      *gorm.DB
 	cfg     *config.Config
 	log     *logger.Service
 	mu      sync.Mutex
-	running map[uint]bool // 同一配置防重
+	running map[string]bool // 同一任务防重
 }
 
 func New(db *gorm.DB, cfg *config.Config) *Runner {
@@ -33,31 +33,29 @@ func New(db *gorm.DB, cfg *config.Config) *Runner {
 		db:      db,
 		cfg:     cfg,
 		log:     logger.New(db),
-		running: map[uint]bool{},
+		running: map[string]bool{},
 	}
 }
 
-// Run 同步执行配置 run。taskID 为空表示手动触发。
-// 返回 runID（TaskRun 记录），用于日志关联。
-func (r *Runner) Run(configID uint, taskID string) uint {
+// Run 同步执行任务（生成 .strm）。返回 runID（TaskRun 记录），用于日志关联。
+func (r *Runner) Run(taskID string) uint {
 	r.mu.Lock()
-	if r.running[configID] {
+	if r.running[taskID] {
 		r.mu.Unlock()
-		r.log.Info(configID, taskID, 0, "配置 %d 正在运行中，跳过本次触发", configID)
+		r.log.Info(0, taskID, 0, "任务 %s 正在运行中，跳过本次触发", taskID)
 		return 0
 	}
-	r.running[configID] = true
+	r.running[taskID] = true
 	r.mu.Unlock()
 	defer func() {
 		r.mu.Lock()
-		delete(r.running, configID)
+		delete(r.running, taskID)
 		r.mu.Unlock()
 	}()
 
 	// 任务运行记录
 	run := models.TaskRun{
 		TaskID:    taskID,
-		ConfigID:  configID,
 		Status:    "running",
 		StartedAt: time.Now(),
 	}
@@ -77,25 +75,25 @@ func (r *Runner) Run(configID uint, taskID string) uint {
 
 	logf := func(level, format string, args ...any) {
 		if level == "error" {
-			r.log.Error(configID, taskID, runID, format, args...)
+			r.log.Error(0, taskID, runID, format, args...)
 		} else {
-			r.log.Info(configID, taskID, runID, format, args...)
+			r.log.Info(0, taskID, runID, format, args...)
 		}
 	}
 
-	// 读取配置
-	var cfgModel models.Config
-	if err := r.db.First(&cfgModel, configID).Error; err != nil {
-		logf("error", "无法获取配置ID %d 的配置，程序终止。", configID)
-		finish("failed", "配置不存在")
+	// 读取任务
+	var task models.Task
+	if err := r.db.First(&task, "id = ?", taskID).Error; err != nil {
+		logf("error", "无法获取任务 %s 的任务，程序终止。", taskID)
+		finish("failed", "任务不存在")
 		return runID
 	}
 
-	// 读取引擎（地址+令牌已迁至 engines 表，configs 仅存 engine_id）
+	// 读取引擎（地址+令牌在 engines 表，任务通过 engine_id 引用）
 	var engine models.Engine
-	if err := r.db.First(&engine, cfgModel.EngineID).Error; err != nil {
-		logf("error", "配置ID %d 未关联引擎，请编辑配置选择引擎", configID)
-		finish("failed", "配置未关联引擎，请编辑配置选择引擎")
+	if err := r.db.First(&engine, task.EngineID).Error; err != nil {
+		logf("error", "任务「%s」未关联引擎，请编辑任务选择引擎", task.Name)
+		finish("failed", "任务未关联引擎，请编辑任务选择引擎")
 		return runID
 	}
 	token, err := util.Decrypt(r.cfg.SecretKey, engine.TokenEnc)
@@ -113,21 +111,21 @@ func (r *Runner) Run(configID uint, taskID string) uint {
 		return runID
 	}
 
-	logf("info", "正在使用配置ID: %d 运行，目标地址: %s", configID, engine.URL)
+	logf("info", "正在执行任务「%s」，目标地址: %s", task.Name, engine.URL)
 
 	ctx := context.Background()
 	ac := alist.New(engine.URL, token)
 	stats := &strm.RunnerStats{}
 
 	// 增量更新前强制刷新目录（alist HTTP API，带 token）
-	if err := ac.RefreshDir(ctx, cfgModel.RootPath); err != nil {
+	if err := ac.RefreshDir(ctx, task.RootPath); err != nil {
 		logf("error", "刷新目录失败: %v", err)
 	} else {
-		logf("info", "目录刷新成功: %s", cfgModel.RootPath)
+		logf("info", "目录刷新成功: %s", task.RootPath)
 	}
 
 	// 本地目录树
-	localTree, err := strm.BuildLocalTree(cfgModel.TargetDirectory, settings)
+	localTree, err := strm.BuildLocalTree(task.TargetDirectory, settings)
 	if err != nil {
 		logf("error", "构建本地目录树失败: %v", err)
 	}
@@ -137,15 +135,15 @@ func (r *Runner) Run(configID uint, taskID string) uint {
 	cache := &strm.FileCacheStore{CacheDir: filepath.Join(r.cfg.ConfigDir, "cache")}
 
 	traverseCfg := &strm.ConfigForTraverse{
-		RootPath:        cfgModel.RootPath,
-		TargetDirectory: cfgModel.TargetDirectory,
-		DownloadEnabled: cfgModel.DownloadEnabled,
-		MinInterval:     cfgModel.DownloadMinInterval,
-		MaxInterval:     cfgModel.DownloadMaxInterval,
+		RootPath:        task.RootPath,
+		TargetDirectory: task.TargetDirectory,
+		DownloadEnabled: task.DownloadEnabled,
+		MinInterval:     task.DownloadMinInterval,
+		MaxInterval:     task.DownloadMaxInterval,
 	}
 
 	// 下载队列
-	queue := download.NewQueue(3, cfgModel.DownloadMinInterval, cfgModel.DownloadMaxInterval)
+	queue := download.NewQueue(3, task.DownloadMinInterval, task.DownloadMaxInterval)
 	defer queue.Close()
 	queue.OnDone = func(downloaded bool, err error) {
 		if err != nil {
@@ -160,7 +158,7 @@ func (r *Runner) Run(configID uint, taskID string) uint {
 
 	hooks := &strm.TraverseHooks{
 		OnVideo: func(entry *strm.Entry, localDir string, remoteDir string) error {
-			return strm.CreateStrm(ac, entry, settings, localDir, localTree, cfgModel.TargetDirectory, stats, logf)
+			return strm.CreateStrm(ac, entry, settings, localDir, localTree, task.TargetDirectory, stats, logf)
 		},
 		OnDownload: func(entry *strm.Entry, localDir string) error {
 			queue.Add(download.Task{
@@ -176,50 +174,50 @@ func (r *Runner) Run(configID uint, taskID string) uint {
 	var currentTree []strm.TreeEntry
 	visited := map[string]bool{}
 
-	switch cfgModel.UpdateMode {
+	switch task.UpdateMode {
 	case "incremental":
 		logf("info", "正在执行增量更新...")
-		cached, err := cache.Load(cfgModel.ID)
+		cached, err := cache.Load(task.ID)
 		if err == nil && cached != nil {
-			tree, err := strm.Traverse(ctx, ac, cfgModel.RootPath, traverseCfg, settings, localTree, stats, hooks, visited, logf)
+			tree, err := strm.Traverse(ctx, ac, task.RootPath, traverseCfg, settings, localTree, stats, hooks, visited, logf)
 			if err != nil {
 				logf("error", "遍历失败: %v", err)
 			}
 			currentTree = tree
 			if strm.CompareTrees(cached, &tree) {
 				logf("info", "本地目录树与云端一致，跳过更新。")
-				if !cfgModel.DownloadEnabled {
+				if !task.DownloadEnabled {
 					logf("info", "下载功能已禁用，程序即将退出。")
 					finish("success", "")
 					return runID
 				}
 			} else {
 				logf("info", "目录树发生变化，进行增量更新。")
-				_ = cache.Save(cfgModel.ID, &tree)
+				_ = cache.Save(task.ID, &tree)
 			}
 		} else {
 			logf("info", "没有找到缓存的目录树，执行全量更新。")
-			tree, err := strm.Traverse(ctx, ac, cfgModel.RootPath, traverseCfg, settings, localTree, stats, hooks, visited, logf)
+			tree, err := strm.Traverse(ctx, ac, task.RootPath, traverseCfg, settings, localTree, stats, hooks, visited, logf)
 			if err != nil {
 				logf("error", "遍历失败: %v", err)
 			}
 			currentTree = tree
-			_ = cache.Save(cfgModel.ID, &tree)
+			_ = cache.Save(task.ID, &tree)
 		}
 	default: // full
 		logf("info", "正在执行全量更新...")
-		tree, err := strm.Traverse(ctx, ac, cfgModel.RootPath, traverseCfg, settings, localTree, stats, hooks, visited, logf)
+		tree, err := strm.Traverse(ctx, ac, task.RootPath, traverseCfg, settings, localTree, stats, hooks, visited, logf)
 		if err != nil {
 			logf("error", "遍历失败: %v", err)
 		}
 		currentTree = tree
-		_ = cache.Save(cfgModel.ID, &tree)
+		_ = cache.Save(task.ID, &tree)
 	}
 
 	logf("info", "总共创建了 %d 个 .strm 文件", stats.StrmCreated)
 	logf("info", "总共发现了 %d 个视频文件", stats.VideoFound)
 
-	if cfgModel.DownloadEnabled {
+	if task.DownloadEnabled {
 		logf("info", "总共需要下载 %d 个文件", stats.DownloadFound)
 		queue.Close() // 等待全部下载完成
 		logf("info", "总共下载了 %d 个文件", stats.Downloaded)

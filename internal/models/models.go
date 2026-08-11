@@ -52,20 +52,32 @@ type Settings struct {
 	UpdatedAt       time.Time
 }
 
-// Task 定时任务（对应旧版 cron 任务，DB 持久化）
+// Task 统一任务（原 Config 引擎/路径/下载/更新模式 + 原 Task 模式/定时合并）
 type Task struct {
-	ID            string `gorm:"primaryKey;size:36"` // uuid
-	Name          string `gorm:"size:128"`
-	ConfigID      uint   `gorm:"index"`
-	TaskMode      string `gorm:"size:32"` // strm_creation | strm_validation_quick | strm_validation_slow
-	CronExpr      string `gorm:"size:64"`
-	IntervalType  string `gorm:"size:16"` // minute|hourly|daily|weekly|monthly|custom
+	ID        string `gorm:"primaryKey;size:36"` // uuid
+	Name      string `gorm:"size:128"`
+	// 引擎与路径（原 Config）
+	EngineID            uint   `gorm:"index"`
+	RootPath            string `gorm:"size:512"` // /dav/... 语义（与 strm 层一致）
+	TargetDirectory     string `gorm:"size:512"` // 本地输出目录（手写）
+	DownloadEnabled     bool
+	DownloadMinInterval int // 秒
+	DownloadMaxInterval int // 秒
+	UpdateMode          string `gorm:"size:16"` // incremental | full
+	// 模式与定时（原 Task）
+	TaskMode     string `gorm:"size:32"` // strm_creation | strm_validation_quick | strm_validation_slow
+	TargetTaskID *string `gorm:"size:36"` // 校验模式：校验目标（生成任务）
+	CronExpr     string `gorm:"size:64"`
+	IntervalType string `gorm:"size:16"` // minute|hourly|daily|weekly|monthly|custom
 	IntervalValue string `gorm:"size:8"`
-	Enabled       bool
-	LastRunAt     *time.Time
-	NextRunAt     *time.Time
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
+	Enabled      bool
+	LastRunAt    *time.Time
+	NextRunAt    *time.Time
+	// 迁移溯源（幂等标记）
+	ConfigOriginID uint `gorm:"index"` // 迁移前 config id（0 = 新建任务）
+	Migrated       bool // 迁移完成标记（旧 Config + 旧定时任务 → 任务合并完成）
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
 }
 
 // TaskRun 任务运行记录
@@ -93,7 +105,8 @@ type Log struct {
 // InvalidTree STRM 失效目录树（对应旧版 invalid_file_trees/*.json）
 type InvalidTree struct {
 	ID        uint   `gorm:"primaryKey"`
-	ConfigID  uint   `gorm:"index"`
+	TaskID    string `gorm:"index;size:36"`
+	ConfigID  uint   `gorm:"index"` // 保留列，不再写入
 	Directory string `gorm:"size:512"`
 	Reason    string `gorm:"size:255"`
 	TreeJSON  string `gorm:"type:text"`

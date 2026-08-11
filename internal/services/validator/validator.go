@@ -39,11 +39,11 @@ func New(db *gorm.DB, run *runner.Runner, cfgDir string) *Service {
 }
 
 // Validate 执行校验；mode = quick | slow
+// 校验任务通过 TargetTaskID 指向生成任务，读其缓存树与输出目录。
 // 返回 runID（TaskRun 记录）
-func (s *Service) Validate(configID uint, taskID, mode string) uint {
+func (s *Service) Validate(taskID, mode string) uint {
 	run := models.TaskRun{
 		TaskID:    taskID,
-		ConfigID:  configID,
 		Status:    "running",
 		StartedAt: time.Now(),
 	}
@@ -60,16 +60,29 @@ func (s *Service) Validate(configID uint, taskID, mode string) uint {
 		})
 	}
 
-	var cfgModel models.Config
-	if err := s.db.First(&cfgModel, configID).Error; err != nil {
-		s.log.Error(configID, taskID, runID, "无法获取配置ID %d 的配置", configID)
-		finish("failed", "配置不存在")
+	var task models.Task
+	if err := s.db.First(&task, "id = ?", taskID).Error; err != nil {
+		s.log.Error(0, taskID, runID, "无法获取任务 %s 的任务", taskID)
+		finish("failed", "任务不存在")
+		return runID
+	}
+
+	// 校验目标（生成任务）：其输出目录与缓存树是校验的数据源
+	if task.TargetTaskID == nil || *task.TargetTaskID == "" {
+		s.log.Error(0, taskID, runID, "校验任务「%s」未设置校验目标，请编辑任务选择生成任务", task.Name)
+		finish("failed", "校验任务未设置校验目标，请编辑任务选择生成任务")
+		return runID
+	}
+	var target models.Task
+	if err := s.db.First(&target, "id = ?", *task.TargetTaskID).Error; err != nil {
+		s.log.Error(0, taskID, runID, "校验目标任务不存在: %s", *task.TargetTaskID)
+		finish("failed", "校验目标任务不存在或已被删除，请编辑任务重新选择")
 		return runID
 	}
 
 	settings, err := s.loadSettings()
 	if err != nil {
-		s.log.Error(configID, taskID, runID, "加载脚本配置失败: %v", err)
+		s.log.Error(0, taskID, runID, "加载脚本配置失败: %v", err)
 		finish("failed", "加载设置失败")
 		return runID
 	}
@@ -77,47 +90,44 @@ func (s *Service) Validate(configID uint, taskID, mode string) uint {
 
 	logf := func(level, format string, args ...any) {
 		if level == "error" {
-			s.log.Error(configID, taskID, runID, format, args...)
+			s.log.Error(0, taskID, runID, format, args...)
 		} else {
-			s.log.Info(configID, taskID, runID, format, args...)
+			s.log.Info(0, taskID, runID, format, args...)
 		}
 	}
 
 	var invalid []string
 	switch mode {
 	case "slow":
-		invalid = s.slowScan(&cfgModel, logf)
+		invalid = s.slowScan(&target, logf)
 	default:
-		invalid = s.quickScan(&cfgModel, logf)
+		invalid = s.quickScan(&target, logf)
 	}
 
-	s.saveInvalidTrees(configID, cfgModel.TargetDirectory, invalid)
+	s.saveInvalidTrees(taskID, target.TargetDirectory, invalid)
 	logf("info", "校验完成，共发现 %d 个无效的 .strm 文件", len(invalid))
 	finish("success", "")
 	return runID
 }
 
-// quickScan 快扫：对照缓存树，多余+缺失 = 无效
-func (s *Service) quickScan(cfg *models.Config, logf func(level, format string, args ...any)) []string {
-	strmFiles := s.listLocalStrm(cfg.TargetDirectory, logf)
+// quickScan 快扫：对照目标任务缓存树，多余+缺失 = 无效
+func (s *Service) quickScan(target *models.Task, logf func(level, format string, args ...any)) []string {
+	strmFiles := s.listLocalStrm(target.TargetDirectory, logf)
 	logf("info", "找到 %d 个本地 .strm 文件", len(strmFiles))
 
-	cache := &strm.FileCacheStore{CacheDir: filepath.Join(s.cfgDir, "cache")}
-	_ = cache
-
 	// 缓存 24 小时有效，过期则重建（原版 fast_scan）
-	if !s.cacheFresh(cfg.ID, logf) {
+	if !s.cacheFresh(target.ID, logf) {
 		logf("info", "缓存过期或不存在，正在重建缓存...")
-		s.run.Run(cfg.ID, "")
+		s.run.Run(target.ID)
 	}
 
-	tree, err := s.loadTree(cfg.ID)
+	tree, err := s.loadTree(target.ID)
 	if err != nil || tree == nil {
 		logf("warning", "未加载到缓存树，快扫将视为所有本地 .strm 文件无效。")
 		return strmFiles
 	}
 
-	expected := s.buildExpectedSet(tree, cfg)
+	expected := s.buildExpectedSet(tree, target)
 	localSet := map[string]bool{}
 	for _, f := range strmFiles {
 		localSet[f] = true
@@ -141,10 +151,10 @@ func (s *Service) quickScan(cfg *models.Config, logf func(level, format string, 
 // slowScan 慢扫：逐个 HTTP 请求验证 .strm 链接
 var httpErrRe = regexp.MustCompile(`\b\d{3}\s+\w+`)
 
-func (s *Service) slowScan(cfg *models.Config, logf func(level, format string, args ...any)) []string {
-	strmFiles := s.listLocalStrm(cfg.TargetDirectory, logf)
+func (s *Service) slowScan(target *models.Task, logf func(level, format string, args ...any)) []string {
+	strmFiles := s.listLocalStrm(target.TargetDirectory, logf)
 	invalid := []string{}
-	minInt, maxInt := cfg.DownloadMinInterval, cfg.DownloadMaxInterval
+	minInt, maxInt := target.DownloadMinInterval, target.DownloadMaxInterval
 	if minInt > maxInt {
 		minInt, maxInt = maxInt, minInt
 	}
@@ -260,8 +270,8 @@ func (s *Service) listLocalStrm(targetDir string, logf func(level, format string
 }
 
 // cacheFresh 缓存文件是否 24 小时内生成
-func (s *Service) cacheFresh(configID uint, logf func(level, format string, args ...any)) bool {
-	path := s.cachePath(configID)
+func (s *Service) cacheFresh(taskID string, logf func(level, format string, args ...any)) bool {
+	path := s.cachePath(taskID)
 	st, err := os.Stat(path)
 	if err != nil {
 		logf("warning", "缓存文件不存在: %s", path)
@@ -277,7 +287,7 @@ func (s *Service) cacheFresh(configID uint, logf func(level, format string, args
 }
 
 // buildExpectedSet 从缓存树推导期望的 .strm 文件路径（原版 build_expected_strm_set）
-func (s *Service) buildExpectedSet(tree *[]strm.TreeEntry, cfg *models.Config) map[string]bool {
+func (s *Service) buildExpectedSet(tree *[]strm.TreeEntry, target *models.Task) map[string]bool {
 	expected := map[string]bool{}
 	threshold := int64(s.settings.SizeThresholdMB) * 1024 * 1024
 	var walk func(entries []strm.TreeEntry)
@@ -297,9 +307,9 @@ func (s *Service) buildExpectedSet(tree *[]strm.TreeEntry, cfg *models.Config) m
 				continue
 			}
 			// 远程路径 → 本地路径映射
-			rel := strings.TrimPrefix(e.Name, cfg.RootPath)
+			rel := strings.TrimPrefix(e.Name, target.RootPath)
 			rel = strings.TrimPrefix(rel, "/")
-			localPath := filepath.Join(cfg.TargetDirectory, filepath.FromSlash(rel))
+			localPath := filepath.Join(target.TargetDirectory, filepath.FromSlash(rel))
 			strmName := strings.TrimSuffix(filepath.Base(localPath), filepath.Ext(localPath)) + ".strm"
 			expected[filepath.Clean(filepath.Join(filepath.Dir(localPath), strmName))] = true
 		}
@@ -309,8 +319,8 @@ func (s *Service) buildExpectedSet(tree *[]strm.TreeEntry, cfg *models.Config) m
 }
 
 // loadTree 读取缓存树
-func (s *Service) loadTree(configID uint) (*[]strm.TreeEntry, error) {
-	data, err := os.ReadFile(s.cachePath(configID))
+func (s *Service) loadTree(taskID string) (*[]strm.TreeEntry, error) {
+	data, err := os.ReadFile(s.cachePath(taskID))
 	if err != nil {
 		return nil, err
 	}
@@ -321,8 +331,8 @@ func (s *Service) loadTree(configID uint) (*[]strm.TreeEntry, error) {
 	return &tree, nil
 }
 
-// saveInvalidTrees 保存无效目录树（嵌套 JSON）到 DB，替换旧记录
-func (s *Service) saveInvalidTrees(configID uint, targetDir string, invalidFiles []string) {
+// saveInvalidTrees 保存无效目录树（嵌套 JSON）到 DB（按 task_id 关联），替换旧记录
+func (s *Service) saveInvalidTrees(taskID, targetDir string, invalidFiles []string) {
 	tree := map[string]any{}
 	for _, f := range invalidFiles {
 		rel, err := filepath.Rel(targetDir, f)
@@ -347,17 +357,17 @@ func (s *Service) saveInvalidTrees(configID uint, targetDir string, invalidFiles
 	data, _ := json.MarshalIndent(tree, "", "  ")
 
 	// 删除旧记录，插入新记录
-	s.db.Where("config_id = ?", configID).Delete(&models.InvalidTree{})
+	s.db.Where("task_id = ?", taskID).Delete(&models.InvalidTree{})
 	s.db.Create(&models.InvalidTree{
-		ConfigID:  configID,
+		TaskID:    taskID,
 		Directory: targetDir,
 		Reason:    fmt.Sprintf("校验发现 %d 个无效 .strm 文件", len(invalidFiles)),
 		TreeJSON:  string(data),
 	})
 }
 
-func (s *Service) cachePath(configID uint) string {
-	return filepath.Join(s.cfgDir, "cache", fmt.Sprintf("webdav_directory_cache_%d.json", configID))
+func (s *Service) cachePath(taskID string) string {
+	return filepath.Join(s.cfgDir, "cache", "webdav_directory_cache_"+taskID+".json")
 }
 
 // loadSettings 读取脚本设置

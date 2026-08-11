@@ -4,7 +4,7 @@
 
     <el-table :data="items" border stripe>
       <el-table-column prop="id" label="ID" width="60" />
-      <el-table-column prop="config_name" label="配置" min-width="130" />
+      <el-table-column prop="task_name" label="任务" min-width="130" show-overflow-tooltip />
       <el-table-column prop="directory" label="目标目录" min-width="200" show-overflow-tooltip />
       <el-table-column prop="reason" label="说明" min-width="160" />
       <el-table-column label="时间" width="170">

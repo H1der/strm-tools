@@ -81,18 +81,6 @@ func (s *Service) Delete(taskID string) error {
 	return s.db.Delete(&models.Task{}, "id = ?", taskID).Error
 }
 
-// DeleteByConfig 删除某配置下的全部任务并注销（配置删除时调用）
-func (s *Service) DeleteByConfig(configID uint) error {
-	var tasks []models.Task
-	if err := s.db.Where("config_id = ?", configID).Find(&tasks).Error; err != nil {
-		return err
-	}
-	for i := range tasks {
-		s.unregister(tasks[i].ID)
-	}
-	return s.db.Where("config_id = ?", configID).Delete(&models.Task{}).Error
-}
-
 // RunNow 立即执行（原版 run_task_immediately）
 func (s *Service) RunNow(t *models.Task) {
 	go func() {
@@ -110,11 +98,11 @@ func (s *Service) RunNow(t *models.Task) {
 func (s *Service) dispatch(t *models.Task) uint {
 	switch t.TaskMode {
 	case "strm_validation_quick":
-		return s.val.Validate(t.ConfigID, t.ID, "quick")
+		return s.val.Validate(t.ID, "quick")
 	case "strm_validation_slow":
-		return s.val.Validate(t.ConfigID, t.ID, "slow")
+		return s.val.Validate(t.ID, "slow")
 	default:
-		return s.run.Run(t.ConfigID, t.ID)
+		return s.run.Run(t.ID)
 	}
 }
 

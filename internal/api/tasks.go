@@ -15,7 +15,7 @@ import (
 )
 
 type TaskHandler struct {
-	db  *gorm.DB
+	db    *gorm.DB
 	sched *scheduler.Service
 }
 
@@ -33,34 +33,66 @@ func (h *TaskHandler) Register(r *gin.RouterGroup, auth gin.HandlerFunc) {
 	g.GET("/task-runs", h.listRuns)
 }
 
+// taskDTO 任务出参：引擎名/URL 与校验目标任务名只读带出
 type taskDTO struct {
-	ID            string     `json:"id"`
-	Name          string     `json:"name"`
-	ConfigID      uint       `json:"config_id"`
-	TaskMode      string     `json:"task_mode"`
-	CronExpr      string     `json:"cron_expr"`
-	IntervalType  string     `json:"interval_type"`
-	IntervalValue string     `json:"interval_value"`
-	IntervalDesc  string     `json:"interval_desc"`
-	Enabled       bool       `json:"enabled"`
-	LastRunAt     *time.Time `json:"last_run_at"`
-	NextRunAt     *time.Time `json:"next_run_at"`
+	ID                  string     `json:"id"`
+	Name                string     `json:"name"`
+	EngineID            uint       `json:"engine_id"`
+	EngineName          string     `json:"engine_name"`
+	EngineURL           string     `json:"engine_url"`
+	RootPath            string     `json:"root_path"`
+	TargetDirectory     string     `json:"target_directory"`
+	DownloadEnabled     bool       `json:"download_enabled"`
+	DownloadMinInterval int        `json:"download_min_interval"`
+	DownloadMaxInterval int        `json:"download_max_interval"`
+	UpdateMode          string     `json:"update_mode"`
+	TaskMode            string     `json:"task_mode"`
+	TargetTaskID        string     `json:"target_task_id"`
+	TargetTaskName      string     `json:"target_task_name"`
+	CronExpr            string     `json:"cron_expr"`
+	IntervalType        string     `json:"interval_type"`
+	IntervalValue       string     `json:"interval_value"`
+	IntervalDesc        string     `json:"interval_desc"`
+	Enabled             bool       `json:"enabled"`
+	LastRunAt           *time.Time `json:"last_run_at"`
+	NextRunAt           *time.Time `json:"next_run_at"`
 }
 
-func toTaskDTO(t *models.Task) taskDTO {
-	return taskDTO{
-		ID:            t.ID,
-		Name:          t.Name,
-		ConfigID:      t.ConfigID,
-		TaskMode:      t.TaskMode,
-		CronExpr:      t.CronExpr,
-		IntervalType:  t.IntervalType,
-		IntervalValue: t.IntervalValue,
-		IntervalDesc:  scheduler.DescribeInterval(t.IntervalType, t.IntervalValue),
-		Enabled:       t.Enabled,
-		LastRunAt:     t.LastRunAt,
-		NextRunAt:     t.NextRunAt,
+func (h *TaskHandler) toTaskDTO(t *models.Task) taskDTO {
+	d := taskDTO{
+		ID:                  t.ID,
+		Name:                t.Name,
+		EngineID:            t.EngineID,
+		RootPath:            t.RootPath,
+		TargetDirectory:     t.TargetDirectory,
+		DownloadEnabled:     t.DownloadEnabled,
+		DownloadMinInterval: t.DownloadMinInterval,
+		DownloadMaxInterval: t.DownloadMaxInterval,
+		UpdateMode:          t.UpdateMode,
+		TaskMode:            t.TaskMode,
+		CronExpr:            t.CronExpr,
+		IntervalType:        t.IntervalType,
+		IntervalValue:       t.IntervalValue,
+		IntervalDesc:        scheduler.DescribeInterval(t.IntervalType, t.IntervalValue),
+		Enabled:             t.Enabled,
+		LastRunAt:           t.LastRunAt,
+		NextRunAt:           t.NextRunAt,
 	}
+	if t.EngineID > 0 {
+		var e models.Engine
+		if err := h.db.Select("name", "url").First(&e, t.EngineID).Error; err == nil {
+			d.EngineName = e.Name
+			d.EngineURL = e.URL
+		}
+	}
+	if t.TargetTaskID != nil && *t.TargetTaskID != "" {
+		d.TargetTaskID = *t.TargetTaskID
+		var target models.Task
+		if err := h.db.Select("name").First(&target, "id = ?", *t.TargetTaskID).Error; err == nil {
+			d.TargetTaskName = target.Name
+		}
+	}
+	return d
 }
 
 func (h *TaskHandler) list(c *gin.Context) {
@@ -71,19 +103,92 @@ func (h *TaskHandler) list(c *gin.Context) {
 	}
 	out := make([]taskDTO, 0, len(tasks))
 	for i := range tasks {
-		out = append(out, toTaskDTO(&tasks[i]))
+		out = append(out, h.toTaskDTO(&tasks[i]))
 	}
 	c.JSON(http.StatusOK, out)
 }
 
 type taskReq struct {
-	Name          string `json:"name" binding:"required"`
-	ConfigID      uint   `json:"config_id" binding:"required"`
-	TaskMode      string `json:"task_mode" binding:"oneof=strm_creation strm_validation_quick strm_validation_slow"`
+	Name     string `json:"name" binding:"required"`
+	TaskMode string `json:"task_mode" binding:"oneof=strm_creation strm_validation_quick strm_validation_slow"`
+	// strm_creation：引擎 + 路径 + 输出 + 下载 + 更新模式
+	EngineID            uint   `json:"engine_id"`
+	RootPath            string `json:"root_path"`
+	TargetDirectory     string `json:"target_directory"`
+	DownloadEnabled     bool   `json:"download_enabled"`
+	DownloadMinInterval int    `json:"download_min_interval"`
+	DownloadMaxInterval int    `json:"download_max_interval"`
+	UpdateMode          string `json:"update_mode"`
+	// strm_validation_*：校验目标（生成任务）
+	TargetTaskID string `json:"target_task_id"`
+	// 定时
 	IntervalType  string `json:"interval_type" binding:"oneof=minute hourly daily weekly monthly custom"`
 	IntervalValue string `json:"interval_value"`
 	CronExpr      string `json:"cron_expr"` // custom 时提供
 	Enabled       bool   `json:"enabled"`
+}
+
+// validateMode 按任务模式条件校验：
+// 生成模式 → 引擎存在 + 远程路径/输出目录必填；校验模式 → 校验目标必填且为 strm_creation 任务
+func (h *TaskHandler) validateMode(req *taskReq) error {
+	if strings.HasPrefix(req.TaskMode, "strm_validation") {
+		if strings.TrimSpace(req.TargetTaskID) == "" {
+			return errors.New("校验任务必须选择校验目标（生成任务）")
+		}
+		var target models.Task
+		if err := h.db.First(&target, "id = ?", req.TargetTaskID).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return errors.New("校验目标任务不存在，请刷新后重试")
+			}
+			return errors.New("查询校验目标任务失败")
+		}
+		if target.TaskMode != "strm_creation" {
+			return errors.New("校验目标必须是 STRM 生成任务")
+		}
+		return nil
+	}
+	// strm_creation
+	if req.EngineID == 0 {
+		return errors.New("请选择引擎")
+	}
+	var eng models.Engine
+	if err := h.db.First(&eng, req.EngineID).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return errors.New("所选引擎不存在，请刷新后重试")
+		}
+		return errors.New("查询引擎失败")
+	}
+	if strings.TrimSpace(req.RootPath) == "" {
+		return errors.New("请选择远程路径")
+	}
+	if strings.TrimSpace(req.TargetDirectory) == "" {
+		return errors.New("请填写输出目录")
+	}
+	return nil
+}
+
+// applyModeFields 写入模式相关字段（生成字段或校验目标），模式切换时清理另一侧字段
+func (h *TaskHandler) applyModeFields(t *models.Task, req *taskReq) {
+	if strings.HasPrefix(req.TaskMode, "strm_validation") {
+		targetID := strings.TrimSpace(req.TargetTaskID)
+		t.TargetTaskID = &targetID
+		t.EngineID = 0
+		t.RootPath = ""
+		t.TargetDirectory = ""
+		t.DownloadEnabled = false
+		t.DownloadMinInterval = 0
+		t.DownloadMaxInterval = 0
+		t.UpdateMode = ""
+		return
+	}
+	t.TargetTaskID = nil
+	t.EngineID = req.EngineID
+	t.RootPath = strings.TrimSpace(req.RootPath)
+	t.TargetDirectory = strings.TrimSpace(req.TargetDirectory)
+	t.DownloadEnabled = req.DownloadEnabled
+	t.DownloadMinInterval = req.DownloadMinInterval
+	t.DownloadMaxInterval = req.DownloadMaxInterval
+	t.UpdateMode = req.UpdateMode
 }
 
 // buildCron 生成 cron 表达式：预设间隔转换；custom 直接使用（5 段自动补秒）
@@ -107,6 +212,10 @@ func (h *TaskHandler) create(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "参数不完整或不合法"})
 		return
 	}
+	if err := h.validateMode(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
 	expr, err := buildCron(&req)
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
@@ -115,18 +224,18 @@ func (h *TaskHandler) create(c *gin.Context) {
 	task := models.Task{
 		ID:            uuid.NewString(),
 		Name:          req.Name,
-		ConfigID:      req.ConfigID,
 		TaskMode:      req.TaskMode,
 		CronExpr:      expr,
 		IntervalType:  req.IntervalType,
 		IntervalValue: req.IntervalValue,
 		Enabled:       req.Enabled,
 	}
+	h.applyModeFields(&task, &req)
 	if err := h.sched.Create(&task); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "创建任务失败"})
 		return
 	}
-	c.JSON(http.StatusOK, toTaskDTO(&task))
+	c.JSON(http.StatusOK, h.toTaskDTO(&task))
 }
 
 func (h *TaskHandler) update(c *gin.Context) {
@@ -141,31 +250,39 @@ func (h *TaskHandler) update(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "任务不存在"})
 		return
 	}
+	if err := h.validateMode(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
 	expr, err := buildCron(&req)
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
 	task.Name = req.Name
-	task.ConfigID = req.ConfigID
 	task.TaskMode = req.TaskMode
 	task.CronExpr = expr
 	task.IntervalType = req.IntervalType
 	task.IntervalValue = req.IntervalValue
 	task.Enabled = req.Enabled
+	h.applyModeFields(&task, &req)
 	if err := h.sched.Update(&task); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "更新任务失败"})
 		return
 	}
-	c.JSON(http.StatusOK, toTaskDTO(&task))
+	c.JSON(http.StatusOK, h.toTaskDTO(&task))
 }
 
+// delete 删除任务：级联清理运行记录/日志/失效记录（按 task_id），任务生命周期独立
 func (h *TaskHandler) delete(c *gin.Context) {
 	id := c.Param("id")
 	if err := h.sched.Delete(id); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "删除任务失败"})
 		return
 	}
+	h.db.Where("task_id = ?", id).Delete(&models.TaskRun{})
+	h.db.Where("task_id = ?", id).Delete(&models.Log{})
+	h.db.Where("task_id = ?", id).Delete(&models.InvalidTree{})
 	c.JSON(http.StatusOK, gin.H{"message": "已删除"})
 }
 
@@ -180,7 +297,7 @@ func (h *TaskHandler) runNow(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"message": "任务已触发"})
 }
 
-// listRuns 最近任务运行记录（含任务名、配置名）
+// listRuns 最近任务运行记录（含任务名）
 func (h *TaskHandler) listRuns(c *gin.Context) {
 	var runs []models.TaskRun
 	if err := h.db.Order("id DESC").Limit(100).Find(&runs).Error; err != nil {
@@ -190,25 +307,19 @@ func (h *TaskHandler) listRuns(c *gin.Context) {
 	out := make([]gin.H, 0, len(runs))
 	for _, r := range runs {
 		row := gin.H{
-			"id":         r.ID,
-			"task_id":    r.TaskID,
-			"config_id":  r.ConfigID,
-			"started_at": r.StartedAt,
+			"id":          r.ID,
+			"task_id":     r.TaskID,
+			"started_at":  r.StartedAt,
 			"finished_at": r.FinishedAt,
-			"status":     r.Status,
-			"error":      r.Error,
-			"task_name":  "",
-			"config_name": "",
+			"status":      r.Status,
+			"error":       r.Error,
+			"task_name":   "",
 		}
 		if r.TaskID != "" {
 			var t models.Task
 			if err := h.db.Select("name").First(&t, "id = ?", r.TaskID).Error; err == nil {
 				row["task_name"] = t.Name
 			}
-		}
-		var cfg models.Config
-		if err := h.db.Select("name").First(&cfg, r.ConfigID).Error; err == nil {
-			row["config_name"] = cfg.Name
 		}
 		out = append(out, row)
 	}

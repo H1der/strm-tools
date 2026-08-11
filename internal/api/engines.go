@@ -4,8 +4,10 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 
+	"strm-tools/internal/alist"
 	"strm-tools/internal/config"
 	"strm-tools/internal/models"
 	"strm-tools/internal/util"
@@ -14,7 +16,7 @@ import (
 	"gorm.io/gorm"
 )
 
-// EngineHandler alist/openlist 引擎管理（地址+令牌实体，可被多个配置引用）
+// EngineHandler alist/openlist 引擎管理（地址+令牌实体，可被多个任务引用）
 type EngineHandler struct {
 	db  *gorm.DB
 	cfg *config.Config
@@ -30,6 +32,7 @@ func (h *EngineHandler) Register(r *gin.RouterGroup, auth gin.HandlerFunc) {
 	g.POST("/engines", h.create)
 	g.PUT("/engines/:id", h.update)
 	g.DELETE("/engines/:id", h.delete)
+	g.GET("/engines/:id/fs", h.listFS)
 }
 
 type engineDTO struct {
@@ -146,14 +149,14 @@ func (h *EngineHandler) update(c *gin.Context) {
 
 func (h *EngineHandler) delete(c *gin.Context) {
 	id := parseID(c)
-	// 删除保护：仍有配置引用则拒绝
+	// 删除保护：仍有任务引用则拒绝
 	var count int64
-	if err := h.db.Model(&models.Config{}).Where("engine_id = ?", id).Count(&count).Error; err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "查询配置引用失败"})
+	if err := h.db.Model(&models.Task{}).Where("engine_id = ?", id).Count(&count).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "查询任务引用失败"})
 		return
 	}
 	if count > 0 {
-		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("仍有 %d 个配置使用该引擎，请先解除引用", count)})
+		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("仍有 %d 个任务使用该引擎，请先解除引用", count)})
 		return
 	}
 	if err := h.db.Delete(&models.Engine{}, id).Error; err != nil {
@@ -161,4 +164,55 @@ func (h *EngineHandler) delete(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"message": "已删除"})
+}
+
+// listFS 引擎目录浏览（任务表单树形选择器用）：GET /api/engines/:id/fs?path=/存储名/目录
+// path 为解码后的远程路径（根目录为空串）；返回仅目录项 {name, is_dir, path}，
+// 子路径 = path + "/" + name（解码语义，前端直接回填 /dav + path）。
+func (h *EngineHandler) listFS(c *gin.Context) {
+	id := parseID(c)
+	var engine models.Engine
+	if err := h.db.First(&engine, id).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "引擎不存在，请刷新后重试"})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "查询引擎失败"})
+		return
+	}
+	token, err := util.Decrypt(h.cfg.SecretKey, engine.TokenEnc)
+	if err != nil || token == "" {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": fmt.Sprintf("引擎「%s」缺少令牌或令牌无效，请编辑引擎重新填写", engine.Name)})
+		return
+	}
+
+	// 防注入：PathUnescape 后再拼接 /dav 前缀（客户端内部会再次解码）
+	rawPath := c.Query("path")
+	path, err := url.PathUnescape(strings.TrimSpace(rawPath))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "路径参数非法"})
+		return
+	}
+	path = strings.TrimSuffix(path, "/")
+
+	ac := alist.New(engine.URL, token)
+	entries, err := ac.List(c.Request.Context(), "/dav"+path)
+	if err != nil {
+		status := http.StatusBadRequest
+		if strings.Contains(err.Error(), "401") || strings.Contains(err.Error(), "令牌") {
+			status = http.StatusUnauthorized
+		}
+		c.JSON(status, gin.H{"error": "目录浏览失败: " + err.Error()})
+		return
+	}
+
+	dirs := make([]gin.H, 0, len(entries))
+	for _, e := range entries {
+		if !e.IsDir {
+			continue // 树形选择器只列目录
+		}
+		childPath := path + "/" + e.Name
+		dirs = append(dirs, gin.H{"name": e.Name, "is_dir": true, "path": childPath})
+	}
+	c.JSON(http.StatusOK, gin.H{"path": path, "entries": dirs})
 }

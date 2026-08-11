@@ -10,12 +10,11 @@ const router = createRouter({
     {
       path: '/',
       component: () => import('../layout/MainLayout.vue'),
-      redirect: '/configs',
+      redirect: '/tasks',
       children: [
-        { path: 'configs', name: 'configs', component: () => import('../views/ConfigsView.vue') },
         { path: 'engines', name: 'engines', component: () => import('../views/EnginesView.vue') },
         { path: 'tasks', name: 'tasks', component: () => import('../views/TasksView.vue') },
-        { path: 'logs/:configId?', name: 'logs', component: () => import('../views/LogsView.vue') },
+        { path: 'logs/:taskId?', name: 'logs', component: () => import('../views/LogsView.vue') },
         { path: 'invalid', name: 'invalid', component: () => import('../views/InvalidView.vue') },
         { path: 'settings', name: 'settings', component: () => import('../views/SettingsView.vue') },
         { path: 'tools', name: 'tools', component: () => import('../views/ToolsView.vue') },
