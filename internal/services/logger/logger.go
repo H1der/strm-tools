@@ -2,6 +2,7 @@ package logger
 
 import (
 	"fmt"
+	"sync"
 	"time"
 
 	"strm-tools/internal/models"
@@ -12,6 +13,7 @@ import (
 // Service 运行日志：写 DB（logs 表），支持分页查询与保留期清理
 type Service struct {
 	db *gorm.DB
+	mu sync.Mutex // 并发遍历下多 worker 写日志串行化（SQLite 单写者）
 }
 
 func New(db *gorm.DB) *Service {
@@ -20,6 +22,7 @@ func New(db *gorm.DB) *Service {
 
 func (s *Service) Log(configID uint, taskID string, runID uint, level, format string, args ...any) {
 	msg := fmt.Sprintf(format, args...)
+	s.mu.Lock()
 	s.db.Create(&models.Log{
 		ConfigID:  configID,
 		TaskID:    taskID,
@@ -28,6 +31,7 @@ func (s *Service) Log(configID uint, taskID string, runID uint, level, format st
 		Message:   msg,
 		CreatedAt: time.Now(),
 	})
+	s.mu.Unlock()
 }
 
 func (s *Service) Info(configID uint, taskID string, runID uint, format string, args ...any) {

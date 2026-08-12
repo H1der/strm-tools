@@ -9,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -45,13 +47,13 @@ type TreeEntry struct {
 	Children  []TreeEntry `json:"children,omitempty"`
 }
 
-// RunnerStats 一次遍历的统计
+// RunnerStats 一次遍历的统计（并发安全：并发遍历下多 worker 写入）
 type RunnerStats struct {
-	StrmCreated   int
-	VideoFound    int
-	DownloadFound int
-	Downloaded    int
-	StrmExisting  int
+	StrmCreated   atomic.Int64
+	VideoFound    atomic.Int64
+	DownloadFound atomic.Int64
+	Downloaded    atomic.Int64
+	StrmExisting  atomic.Int64
 }
 
 // CacheStore 目录树缓存读写（文件缓存默认；Redis 可选接入点）
@@ -136,13 +138,46 @@ func BuildLocalTree(localRoot string, settings *Settings) (map[string]map[string
 	return localTree, err
 }
 
-// Traverse 递归遍历远程目录并生成 .strm / 投递下载任务（原版 list_files_recursive_with_cache）
-// onFile 回调：isVideo → 生成 strm；isDownload → 加入下载队列
+// TraverseHooks 遍历回调：isVideo → 生成 strm；isDownload → 加入下载队列
 type TraverseHooks struct {
-	OnVideo     func(entry *Entry, localDir string, remoteDir string) error
-	OnDownload  func(entry *Entry, localDir string) error
+	OnVideo    func(entry *Entry, localDir string, remoteDir string) error
+	OnDownload func(entry *Entry, localDir string) error
 }
 
+// Pacer 目录级全局限速器：所有 worker 共享一个实例（全局请求速率受限，与并发度解耦）
+type Pacer struct {
+	min int // 秒
+	max int // 秒
+}
+
+func NewPacer(min, max int) *Pacer {
+	if max < min {
+		max = min
+	}
+	return &Pacer{min: min, max: max}
+}
+
+// Wait 随机等待 [min,max] 秒（max<=0 立即返回）；ctx 取消时提前返回
+func (p *Pacer) Wait(ctx context.Context) {
+	if p.max <= 0 {
+		return
+	}
+	delay := time.Duration(rand.Intn(p.max-p.min+1)+p.min) * time.Second
+	select {
+	case <-time.After(delay):
+	case <-ctx.Done():
+	}
+}
+
+// traverseState 一次遍历的并发状态：visited 去重与 dirTree 装配均需互斥
+type traverseState struct {
+	mu      sync.Mutex
+	visited map[string]bool // 按 href 去重（与原实现一致）
+	dirTree map[string][]TreeEntry // 键 = 解码后的目录路径（entry.Name 语义）
+}
+
+// Traverse 并发遍历远程目录并生成 .strm / 投递下载任务（worker 池 BFS + 目录级全局限速）。
+// 树的形状与每条目录的条目顺序与旧串行实现一致（缓存 JSON 格式不变）。
 func Traverse(
 	ctx context.Context,
 	client DirLister,
@@ -155,28 +190,69 @@ func Traverse(
 	visited map[string]bool,
 	logf func(level, format string, args ...any),
 ) ([]TreeEntry, error) {
-	if visited[directory] {
+	st := &traverseState{visited: visited, dirTree: map[string][]TreeEntry{}}
+	st.mu.Lock()
+	if st.visited[directory] {
+		st.mu.Unlock()
 		return nil, nil
 	}
-	visited[directory] = true
+	st.visited[directory] = true
+	st.mu.Unlock()
 
-	// 随机停顿区间（min>max 时兜底取 min）
-	minInt, maxInt := cfg.MinInterval, cfg.MaxInterval
-	if maxInt < minInt {
-		maxInt = minInt
+	n := cfg.Concurrency
+	if n <= 0 {
+		n = 8
 	}
-	interval := 0
-	if maxInt > 0 {
-		interval = rand.Intn(maxInt-minInt+1) + minInt
+	if n > 64 {
+		n = 64
 	}
 
-	decodedDir, _ := url.PathUnescape(directory)
+	jobs := make(chan string, 4096)
+	var wg sync.WaitGroup
+	pacer := NewPacer(cfg.MinInterval, cfg.MaxInterval)
+
+	wg.Add(1)
+	jobs <- directory
+
+	for i := 0; i < n; i++ {
+		go func() {
+			for dir := range jobs {
+				st.processDir(ctx, client, dir, cfg, settings, localTree, stats, hooks, jobs, &wg, pacer, logf)
+				wg.Done()
+			}
+		}()
+	}
+	wg.Wait()
+	close(jobs)
+
+	decodedRoot, _ := url.PathUnescape(directory)
+	return st.assembleRoot(decodedRoot), nil
+}
+
+// processDir 处理一个目录：限速 + 列表请求 + 条目分发（子目录去重入队）
+func (st *traverseState) processDir(
+	ctx context.Context,
+	client DirLister,
+	dir string,
+	cfg *ConfigForTraverse,
+	settings *Settings,
+	localTree map[string]map[string]bool,
+	stats *RunnerStats,
+	hooks *TraverseHooks,
+	jobs chan string,
+	wg *sync.WaitGroup,
+	pacer *Pacer,
+	logf func(level, format string, args ...any),
+) {
+	decodedDir, _ := url.PathUnescape(dir)
 	logf("info", "尝试遍历目录: %s", decodedDir)
 
-	entries, err := client.List(ctx, directory)
+	pacer.Wait(ctx)
+
+	entries, err := client.List(ctx, dir)
 	if err != nil {
 		logf("error", "列出目录失败 %s: %v", decodedDir, err)
-		return nil, nil
+		return // 目录及其子树跳过（与旧串行语义一致）
 	}
 
 	// 本地相对路径 = 远程路径去掉 rootpath 前缀
@@ -189,12 +265,6 @@ func Traverse(
 
 	tree := make([]TreeEntry, 0, len(entries))
 	for _, f := range entries {
-		select {
-		case <-ctx.Done():
-			return tree, ctx.Err()
-		default:
-		}
-
 		// 原版语义：缓存树 name = URL 解码后的完整远程路径
 		decodedFull := f.Href
 		if d, err := url.PathUnescape(f.Href); err == nil {
@@ -208,15 +278,27 @@ func Traverse(
 		}
 
 		if f.IsDir {
-			children, _ := Traverse(ctx, client, f.Href, cfg, settings, localTree, stats, hooks, visited, logf)
-			entry.Children = children
-			time.Sleep(time.Duration(interval) * time.Second)
+			st.mu.Lock()
+			dup := st.visited[f.Href]
+			if !dup {
+				st.visited[f.Href] = true
+			}
+			st.mu.Unlock()
+			if dup {
+				// 已遍历过（路径别名等边缘场景）：条目保留、无子节点，与原实现一致
+				tree = append(tree, entry)
+				continue
+			}
+			wg.Add(1)
+			select {
+			case jobs <- f.Href:
+			case <-ctx.Done():
+				wg.Done() // 取消时丢弃该任务
+			}
 		} else {
 			ext := strings.ToLower(strings.TrimPrefix(filepath.Ext(f.Name), "."))
-			time.Sleep(time.Duration(interval) * time.Second)
-
 			if settings.VideoFormats[ext] {
-				stats.VideoFound++
+				stats.VideoFound.Add(1)
 				logf("info", "找到视频文件: %s", f.Name)
 				if hooks != nil && hooks.OnVideo != nil {
 					if err := hooks.OnVideo(&f, localDir, decodedDir); err != nil {
@@ -235,7 +317,7 @@ func Traverse(
 					logf("info", "跳过文件下载: %s（本地已存在）", f.Name)
 					continue
 				}
-				stats.DownloadFound++
+				stats.DownloadFound.Add(1)
 				logf("info", "找到需要下载的文件: %s", f.Name)
 				if hooks != nil && hooks.OnDownload != nil {
 					if err := hooks.OnDownload(&f, localDir); err != nil {
@@ -246,7 +328,29 @@ func Traverse(
 		}
 		tree = append(tree, entry)
 	}
-	return tree, nil
+
+	st.mu.Lock()
+	st.dirTree[decodedDir] = tree
+	st.mu.Unlock()
+}
+
+// assembleRoot 从 dirTree 装配根树：子目录 Children 按解码路径查找，条目顺序与 List 一致
+func (st *traverseState) assembleRoot(root string) []TreeEntry {
+	var assemble func(dir string) []TreeEntry
+	assemble = func(dir string) []TreeEntry {
+		st.mu.Lock()
+		entries := st.dirTree[dir]
+		st.mu.Unlock()
+		out := make([]TreeEntry, 0, len(entries))
+		for _, e := range entries {
+			if e.IsDir {
+				e.Children = assemble(e.Name)
+			}
+			out = append(out, e)
+		}
+		return out
+	}
+	return assemble(root)
 }
 
 // CreateStrm 生成 .strm 文件（原版 create_strm_file）
@@ -275,7 +379,7 @@ func CreateStrm(
 	strmFileName := strings.TrimSuffix(entry.Name, filepath.Ext(entry.Name)) + ".strm"
 	if localTree[relDir] != nil && localTree[relDir][strmFileName] {
 		logf("info", "跳过生成 .strm 文件（本地已存在）: %s", filepath.Join(localDir, strmFileName))
-		stats.StrmExisting++
+		stats.StrmExisting.Add(1)
 		return nil
 	}
 
@@ -286,7 +390,7 @@ func CreateStrm(
 		return err
 	}
 	_ = os.Chmod(strmPath, 0o777)
-	stats.StrmCreated++
+	stats.StrmCreated.Add(1)
 	logf("info", ".strm 文件已创建: %s", strmPath)
 	return nil
 }
@@ -298,4 +402,5 @@ type ConfigForTraverse struct {
 	DownloadEnabled bool
 	MinInterval     int
 	MaxInterval     int
+	Concurrency     int // worker 池大小（0 或负 → 默认 8，上限 64）
 }

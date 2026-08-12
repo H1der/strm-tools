@@ -117,7 +117,7 @@ func (c *Client) List(ctx context.Context, path string) ([]strm.Entry, error) {
 		data, err := c.req(ctx, http.MethodPost, "/api/fs/list", map[string]any{
 			"path":     reqPath,
 			"page":     page,
-			"per_page": 100,
+			"per_page": 1000,
 		})
 		if err != nil {
 			return nil, err

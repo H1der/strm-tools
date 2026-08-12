@@ -46,6 +46,7 @@ type taskDTO struct {
 	DownloadEnabled     bool       `json:"download_enabled"`
 	DownloadMinInterval int        `json:"download_min_interval"`
 	DownloadMaxInterval int        `json:"download_max_interval"`
+	Concurrency         int        `json:"concurrency"`
 	UpdateMode          string     `json:"update_mode"`
 	TaskMode            string     `json:"task_mode"`
 	TargetTaskID        string     `json:"target_task_id"`
@@ -69,6 +70,7 @@ func (h *TaskHandler) toTaskDTO(t *models.Task) taskDTO {
 		DownloadEnabled:     t.DownloadEnabled,
 		DownloadMinInterval: t.DownloadMinInterval,
 		DownloadMaxInterval: t.DownloadMaxInterval,
+		Concurrency:         t.Concurrency,
 		UpdateMode:          t.UpdateMode,
 		TaskMode:            t.TaskMode,
 		CronExpr:            t.CronExpr,
@@ -119,6 +121,7 @@ type taskReq struct {
 	DownloadEnabled     bool   `json:"download_enabled"`
 	DownloadMinInterval int    `json:"download_min_interval"`
 	DownloadMaxInterval int    `json:"download_max_interval"`
+	Concurrency         int    `json:"concurrency"`
 	UpdateMode          string `json:"update_mode"`
 	// strm_validation_*：校验目标（生成任务）
 	TargetTaskID string `json:"target_task_id"`
@@ -179,6 +182,7 @@ func (h *TaskHandler) applyModeFields(t *models.Task, req *taskReq) {
 		t.DownloadEnabled = false
 		t.DownloadMinInterval = 0
 		t.DownloadMaxInterval = 0
+		t.Concurrency = 0
 		t.UpdateMode = ""
 		return
 	}
@@ -189,6 +193,7 @@ func (h *TaskHandler) applyModeFields(t *models.Task, req *taskReq) {
 	t.DownloadEnabled = req.DownloadEnabled
 	t.DownloadMinInterval = req.DownloadMinInterval
 	t.DownloadMaxInterval = req.DownloadMaxInterval
+	t.Concurrency = req.Concurrency
 	t.UpdateMode = req.UpdateMode
 }
 

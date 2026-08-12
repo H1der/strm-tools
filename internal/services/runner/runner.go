@@ -131,8 +131,13 @@ func (r *Runner) Run(taskID string) uint {
 	}
 	logf("info", "本地目录树已加载（%d 个目录）", len(localTree))
 
-	// 缓存存取
-	cache := &strm.FileCacheStore{CacheDir: filepath.Join(r.cfg.ConfigDir, "cache")}
+	// 缓存存取：REDIS_ADDR 非空走 Redis，否则文件缓存（同 JSON 结构可互读）
+	var cache strm.CacheStore
+	if r.cfg.RedisAddr != "" {
+		cache = strm.NewRedisCacheStore(r.cfg.RedisAddr, r.cfg.RedisPassword)
+	} else {
+		cache = &strm.FileCacheStore{CacheDir: filepath.Join(r.cfg.ConfigDir, "cache")}
+	}
 
 	traverseCfg := &strm.ConfigForTraverse{
 		RootPath:        task.RootPath,
@@ -140,6 +145,7 @@ func (r *Runner) Run(taskID string) uint {
 		DownloadEnabled: task.DownloadEnabled,
 		MinInterval:     task.DownloadMinInterval,
 		MaxInterval:     task.DownloadMaxInterval,
+		Concurrency:     task.Concurrency,
 	}
 
 	// 下载队列
@@ -151,8 +157,8 @@ func (r *Runner) Run(taskID string) uint {
 			return
 		}
 		if downloaded {
-			stats.Downloaded++
-			logf("info", "文件下载进度: %d/%d", stats.Downloaded, stats.DownloadFound)
+			stats.Downloaded.Add(1)
+			logf("info", "文件下载进度: %d/%d", stats.Downloaded.Load(), stats.DownloadFound.Load())
 		}
 	}
 
@@ -214,13 +220,13 @@ func (r *Runner) Run(taskID string) uint {
 		_ = cache.Save(task.ID, &tree)
 	}
 
-	logf("info", "总共创建了 %d 个 .strm 文件", stats.StrmCreated)
-	logf("info", "总共发现了 %d 个视频文件", stats.VideoFound)
+	logf("info", "总共创建了 %d 个 .strm 文件", stats.StrmCreated.Load())
+	logf("info", "总共发现了 %d 个视频文件", stats.VideoFound.Load())
 
 	if task.DownloadEnabled {
-		logf("info", "总共需要下载 %d 个文件", stats.DownloadFound)
+		logf("info", "总共需要下载 %d 个文件", stats.DownloadFound.Load())
 		queue.Close() // 等待全部下载完成
-		logf("info", "总共下载了 %d 个文件", stats.Downloaded)
+		logf("info", "总共下载了 %d 个文件", stats.Downloaded.Load())
 	} else {
 		logf("info", "下载功能已禁用，跳过所有下载任务。")
 	}

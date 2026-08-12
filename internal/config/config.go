@@ -15,6 +15,7 @@ type Config struct {
 	DBType           string // sqlite | postgres
 	DSN              string // sqlite 文件路径或 PG DSN
 	RedisAddr        string // 空 = 不启用 Redis
+	RedisPassword    string // Redis 密码（仅在 RedisAddr 非空时使用）
 	SecretKey        string // WebDAV 密码 AES 加密密钥
 	Port             string // HTTP 端口
 	LogRetentionDays int    // 日志保留天数
@@ -34,6 +35,7 @@ func Load() *Config {
 		DBType:           getenv("DB_TYPE", "sqlite"),
 		DSN:              getenv("DSN", "config.db"), // 相对路径解析到 CONFIG_DIR 下；Docker 中即 /config/config.db
 		RedisAddr:        getenv("REDIS_ADDR", ""),
+		RedisPassword:    getenv("REDIS_PASSWORD", ""),
 		SecretKey:        getenv("SECRET_KEY", ""),
 		Port:             getenv("PORT", "8066"),
 		LogRetentionDays: getenvInt("LOG_RETENTION_DAYS", 30),

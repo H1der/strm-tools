@@ -63,6 +63,7 @@ type Task struct {
 	DownloadEnabled     bool
 	DownloadMinInterval int // 秒
 	DownloadMaxInterval int // 秒
+	Concurrency         int // 并发遍历 worker 数（0 = 默认 8，上限 64）
 	UpdateMode          string `gorm:"size:16"` // incremental | full
 	// 模式与定时（原 Task）
 	TaskMode     string `gorm:"size:32"` // strm_creation | strm_validation_quick | strm_validation_slow

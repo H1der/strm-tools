@@ -1,7 +1,7 @@
 # 构建产物
 strm-tools.exe
 server.exe
-server
+/server
 web/node_modules/
 cmd/server/webdist/
 
@@ -9,6 +9,9 @@ cmd/server/webdist/
 /config/
 *.db
 *.db-journal
+
+# 部署配置（含 SECRET_KEY）
+.env
 
 # 测试产物
 testdata/

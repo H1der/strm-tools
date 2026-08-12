@@ -123,6 +123,10 @@
             <el-input-number v-model="form.download_min_interval" :min="0" :max="3600" /> ~
             <el-input-number v-model="form.download_max_interval" :min="0" :max="3600" />
           </el-form-item>
+          <el-form-item label="并发数">
+            <el-input-number v-model="form.concurrency" :min="1" :max="64" />
+            <span style="margin-left: 8px; color: #909399; font-size: 12px">目录遍历 worker 数（越大越快，注意源站限流）</span>
+          </el-form-item>
           <el-form-item label="更新模式">
             <el-radio-group v-model="form.update_mode">
               <el-radio value="incremental">增量</el-radio>
@@ -186,6 +190,7 @@ interface TaskRow {
   download_enabled: boolean
   download_min_interval: number
   download_max_interval: number
+  concurrency: number
   update_mode: string
   task_mode: string
   target_task_id: string
@@ -214,7 +219,7 @@ const form = reactive({
   id: '', name: '', task_mode: 'strm_creation',
   engine_id: null as number | null, root_path: '', target_directory: '',
   download_enabled: false, download_min_interval: 0, download_max_interval: 1,
-  update_mode: 'incremental', target_task_id: '',
+  concurrency: 8, update_mode: 'incremental', target_task_id: '',
   interval_type: 'daily', interval_value: 1, cron_expr: '', enabled: true,
 })
 
@@ -345,7 +350,7 @@ function openCreate() {
   Object.assign(form, {
     id: '', name: '', task_mode: 'strm_creation', engine_id: null, root_path: '',
     target_directory: '', download_enabled: false, download_min_interval: 0,
-    download_max_interval: 1, update_mode: 'incremental', target_task_id: '',
+    download_max_interval: 1, concurrency: 8, update_mode: 'incremental', target_task_id: '',
     interval_type: 'daily', interval_value: 1, cron_expr: '', enabled: true,
   })
   dialogVisible.value = true
@@ -358,6 +363,7 @@ function openEdit(row: TaskRow) {
     engine_id: row.engine_id, root_path: row.root_path, target_directory: row.target_directory,
     download_enabled: row.download_enabled,
     download_min_interval: row.download_min_interval, download_max_interval: row.download_max_interval,
+    concurrency: row.concurrency || 8,
     update_mode: row.update_mode || 'incremental', target_task_id: row.target_task_id || '',
     interval_type: row.interval_type, interval_value: Number(row.interval_value) || 1,
     cron_expr: row.cron_expr, enabled: row.enabled,

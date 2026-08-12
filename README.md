@@ -13,7 +13,7 @@
 - ⚠️ STRM 校验：快扫（对照缓存树）/ 慢扫（逐链接请求验证）
 - 📋 日志：DB 存储、分页查询、保留期自动清理
 - 🔧 工具：.strm 域名批量替换、版本检查
-- 🔐 认证：JWT + bcrypt；兼容旧版 werkzeug scrypt/pbkdf2 密码哈希（迁移后原密码可直接登录）
+- 🔐 认证：JWT + bcrypt
 
 ## 快速开始（Docker）
 
@@ -21,21 +21,6 @@
 docker compose up -d --build
 # 打开 http://localhost:8066，首次访问注册账号
 ```
-
-### 从旧版 alist-strm (Python) 迁移
-
-1. 启动新容器（或本机运行二进制）
-2. 将旧 `config.db` 复制到宿主机某路径（如 `./old-config/config.db`）
-3. 执行迁移：
-
-```bash
-docker compose exec app ./server migrate --from /old-config/config.db
-# 或本机运行：
-# ./server migrate --from /path/to/old/config.db
-```
-
-迁移内容：全部 WebDAV 配置（密码加密落库、下载间隔拆分）、登录账号（原密码可直接登录）。
-不迁移：缓存文件、失效记录、历史日志。
 
 ## 环境变量
 
@@ -68,7 +53,7 @@ cd web && npm install && npm run dev
 ## 项目结构
 
 ```
-cmd/server/          入口（HTTP + 子命令：migrate / health）
+cmd/server/          入口（HTTP + health 子命令）
 internal/
   api/               Gin 路由与处理器
   auth/              JWT
@@ -81,9 +66,13 @@ internal/
     download/        下载队列
     validator/       STRM 校验（quick/slow）
     scheduler/       内置定时调度
-    migrate/         旧版数据迁移
+    migrate/         存量数据迁移（启动时幂等执行）
     logger/          日志服务
   util/              密码（bcrypt/pbkdf2/scrypt）、AES 加密
   alist/             alist 管理 API（token 认证：/api/me 验证、/api/fs/list 列目录与刷新）
 web/                 Vue 3 + Element Plus 前端（构建产物 go:embed 嵌入）
 ```
+
+## 致谢
+
+- [alist-strm](https://github.com/tefuirZ/alist-strm) — 本项目的前身（原版 Python 项目），感谢其提供的思路与启发
