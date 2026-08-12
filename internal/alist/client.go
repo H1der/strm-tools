@@ -89,7 +89,8 @@ func (c *Client) Validate(ctx context.Context) (string, error) {
 	return me.Username, nil
 }
 
-// apiPath 将 WebDAV 语义路径（URL 编码、带 /dav 前缀）转为 alist API 路径（解码、无前缀、去尾 /）
+// apiPath 将遍历路径（URL 编码）转为 alist API 路径（解码、去尾 /）
+// 兼容旧数据：历史 root_path 带 /dav 前缀，TrimPrefix 后原样通过
 func apiPath(path string) string {
 	p := strings.TrimPrefix(path, "/dav")
 	if decoded, err := url.PathUnescape(p); err == nil {
@@ -108,7 +109,7 @@ func escapePath(p string) string {
 }
 
 // List 通过 alist HTTP API 分页列出目录（取代 WebDAV PROPFIND）
-// path 为 strm.Traverse 传入的 URL 编码、带 /dav 前缀路径；返回条目 Href 同规则，保证递归与下载正确
+// path 为 strm.Traverse 传入的 URL 编码路径（无 /dav 前缀）；返回条目 Href 同规则，保证递归与下载正确
 func (c *Client) List(ctx context.Context, path string) ([]strm.Entry, error) {
 	reqPath := apiPath(path)
 	entries := make([]strm.Entry, 0)
@@ -138,7 +139,7 @@ func (c *Client) List(ctx context.Context, path string) ([]strm.Entry, error) {
 		}
 		for _, it := range out.Content {
 			entries = append(entries, strm.Entry{
-				Href:     "/dav" + escapePath(reqPath+"/"+it.Name),
+				Href:     escapePath(reqPath + "/" + it.Name),
 				Name:     it.Name,
 				Size:     it.Size,
 				Modified: parseModified(it.Modified),

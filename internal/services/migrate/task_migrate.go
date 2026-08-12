@@ -145,3 +145,18 @@ func MigrateConfigsAndTasksToTask(db *gorm.DB, cfgDir string) error {
 func isValidationMode(m string) bool {
 	return m == "strm_validation_quick" || m == "strm_validation_slow"
 }
+
+// MigrateRootPathStripDav 去掉存量任务 root_path 的 /dav 前缀（token 化后无 WebDAV 语义）。
+// 幂等：无匹配行时无操作；新路径直接保存不带 /dav。
+func MigrateRootPathStripDav(db *gorm.DB) error {
+	res := db.Model(&models.Task{}).
+		Where("root_path LIKE ?", "/dav/%").
+		Update("root_path", gorm.Expr("SUBSTR(root_path, 5)"))
+	if res.Error != nil {
+		return fmt.Errorf("迁移 root_path 去除 /dav 前缀失败: %w", res.Error)
+	}
+	if res.RowsAffected > 0 {
+		log.Printf("root_path 迁移完成：%d 个任务去除 /dav 前缀", res.RowsAffected)
+	}
+	return nil
+}

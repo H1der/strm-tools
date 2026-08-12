@@ -25,10 +25,11 @@
 </template>
 
 <script setup lang="ts">
+import { ElMessage } from 'element-plus'
 import { ref } from 'vue'
 
 // PathSelect 路径选择器：只读输入框回显当前值，点击打开目录树对话框（懒加载）；
-// 选中目录后 emit update:modelValue（原始 path，由调用方做 /dav 等转换）并关闭。
+// 选中目录后 emit update:modelValue（原始 path，由调用方做转换）并关闭。
 // 交互与 taosync 引擎目录选择一致：el-dialog + el-tree lazy（不传 :data，自动加载根）。
 type FsEntry = { name: string; is_dir: boolean; path: string }
 
@@ -37,9 +38,13 @@ const props = withDefaults(
     modelValue: string
     browse: (path: string) => Promise<FsEntry[]>
     placeholder?: string
+    disabled?: boolean
+    disabledTip?: string
   }>(),
   {
     placeholder: '点击选择目录',
+    disabled: false,
+    disabledTip: '请先选择引擎',
   }
 )
 
@@ -49,6 +54,10 @@ const visible = ref(false)
 const treeProps = { label: 'name', isLeaf: 'isLeaf' }
 
 function openDialog() {
+  if (props.disabled) {
+    ElMessage.warning(props.disabledTip)
+    return
+  }
   visible.value = true
 }
 

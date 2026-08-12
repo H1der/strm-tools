@@ -103,7 +103,8 @@
               v-model="remotePathValue"
               :key="'remote-' + form.engine_id"
               :browse="browseRemote"
-              root-label="引擎根目录"
+              :disabled="!form.engine_id"
+              disabled-tip="请先选择引擎"
               placeholder="点击选择远程路径"
             />
           </el-form-item>
@@ -231,11 +232,11 @@ const filteredTasks = computed(() => {
   })
 })
 
-// 远程路径：PathSelect 选中原始 path，回填时加 /dav 前缀（编辑时原值直接回显）
+// 远程路径：PathSelect 选中原始 path 直接回填（无 /dav 前缀；token 化后无 WebDAV 语义）
 const remotePathValue = computed<string>({
   get: () => form.root_path,
   set: (v: string) => {
-    form.root_path = '/dav' + v
+    form.root_path = v
   },
 })
 
