@@ -19,7 +19,7 @@
 
 ```bash
 docker compose up -d --build
-# 打开 http://localhost:8080，首次访问注册账号
+# 打开 http://localhost:8066，首次访问注册账号
 ```
 
 ### 从旧版 alist-strm (Python) 迁移
@@ -46,7 +46,7 @@ docker compose exec app ./server migrate --from /old-config/config.db
 | `DSN` | `config.db` | sqlite 相对路径（解析到 CONFIG_DIR）或 PostgreSQL DSN，如 `host=localhost user=x password=x dbname=x port=5432 sslmode=disable` |
 | `SECRET_KEY` | 随机 | 配置令牌/密码加密密钥，**生产必须设置并持久化**（否则重启后密文无法解密） |
 | `REDIS_ADDR` | 空 | 设置则启用 Redis 缓存（目录树缓存） |
-| `PORT` | `8080` | HTTP 端口 |
+| `PORT` | `8066` | HTTP 端口 |
 | `SECURITY_CODE` | `alist-strm` | 忘记密码安全码 |
 | `LOG_RETENTION_DAYS` | `30` | 日志保留天数 |
 | `TIMEZONE` | `Asia/Shanghai` | 定时任务时区 |
@@ -56,7 +56,7 @@ docker compose exec app ./server migrate --from /old-config/config.db
 ```bash
 # 后端
 go run ./cmd/server
-# 前端（热更新，代理到 :8080）
+# 前端（热更新，代理到 :8066）
 cd web && npm install && npm run dev
 ```
 

@@ -35,7 +35,7 @@ func Load() *Config {
 		DSN:              getenv("DSN", "config.db"), // 相对路径解析到 CONFIG_DIR 下；Docker 中即 /config/config.db
 		RedisAddr:        getenv("REDIS_ADDR", ""),
 		SecretKey:        getenv("SECRET_KEY", ""),
-		Port:             getenv("PORT", "8080"),
+		Port:             getenv("PORT", "8066"),
 		LogRetentionDays: getenvInt("LOG_RETENTION_DAYS", 30),
 		Timezone:         getenv("TIMEZONE", "Asia/Shanghai"),
 		SecurityCode:     getenv("SECURITY_CODE", DefaultSecurityCode),
