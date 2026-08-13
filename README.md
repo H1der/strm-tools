@@ -127,3 +127,7 @@ web/                 Vue 3 + Element Plus 前端（构建产物 go:embed 嵌入�
 ## 致谢
 
 - [alist-strm](https://github.com/tefuirZ/alist-strm) — 本项目的前身（原版 Python 项目），感谢其提供的思路与启发
+
+## 许可证
+
+[GNU Affero General Public License v3.0](LICENSE)（与 alist-strm 一致）
