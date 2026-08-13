@@ -3,6 +3,7 @@ package database
 import (
 	"os"
 	"path/filepath"
+	"strings"
 
 	"strm-tools/internal/config"
 	"strm-tools/internal/models"
@@ -29,6 +30,14 @@ func Init(cfg *config.Config) (*gorm.DB, error) {
 		if dir := filepath.Dir(dsn); dir != "" && dir != "." {
 			_ = os.MkdirAll(dir, 0o777)
 		}
+		// SQLite 并发优化：WAL 允许读写并发（任务运行期间日志写入不阻塞 API 查询），
+		// busy_timeout 让写锁等待而非立刻报错
+		if !strings.Contains(dsn, "?") {
+			dsn += "?"
+		} else {
+			dsn += "&"
+		}
+		dsn += "_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)"
 		dialector = sqlite.Open(dsn)
 	}
 
