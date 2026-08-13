@@ -7,7 +7,7 @@
 ## 功能
 
 - 📁 配置管理：alist 配置 CRUD（token 令牌认证）、复制、批量/单次运行
-- 📄 STRM 生成：增量/全量模式、目录树缓存、大小阈值、格式过滤、遍历随机停顿防风控
+- 📄 STRM 生成：增量/全量模式、目录树缓存、大小阈值、格式过滤、并发遍历（worker 池 + 目录级限速防风控）
 - ⬇️ 可选下载：字幕/图片/元数据文件下载队列（随机间隔、本地存在跳过）
 - ⏰ 定时任务：内置调度器（robfig/cron），任务存 DB 重启不丢；STRM 生成 / 快速校验 / 慢速校验三种模式
 - ⚠️ STRM 校验：快扫（对照缓存树）/ 慢扫（逐链接请求验证）
@@ -17,10 +17,56 @@
 
 ## 快速开始（Docker）
 
+### 方式一：使用 Docker Hub 镜像（推荐）
+
+```bash
+docker pull hider188/strm-tools:latest
+```
+
+`docker-compose.yml` 示例：
+
+```yaml
+services:
+  app:
+    image: hider188/strm-tools:latest
+    container_name: strm-tools
+    ports:
+      - "8066:8066"
+    volumes:
+      - ./config:/config          # 数据（SQLite 库 / cache / logs）
+      - /path/to/output:/data     # .strm 输出目录（任务「输出目录」填 /data/...）
+    environment:
+      - SECRET_KEY=请改成自己的长随机串  # 必须持久化，否则重启后密文无法解密
+      - PORT=8066
+      - CONFIG_DIR=/config
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "/strm-tools", "health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+```
+
+⚠️ 首次启动前：镜像以**非 root 用户（uid 65532）**运行，挂载的宿主目录需赋予 65532 属主：
+
+```bash
+mkdir -p ./config /path/to/output
+sudo chown -R 65532:65532 ./config /path/to/output
+```
+
+### 方式二：本地构建
+
 ```bash
 docker compose up -d --build
 # 打开 http://localhost:8066，首次访问注册账号
 ```
+
+### 部署注意事项
+
+- **非 root 用户**：容器内以 uid 65532（nonroot）运行，所有 bind mount 的宿主目录必须 `chown 65532:65532`，否则应用无法写库/写文件
+- **输出目录是容器内路径**：任务表单的「输出目录」填的是容器内路径（如 `/data/...`），需先把宿主机目录挂载进容器（见上方 volumes）
+- **SECRET_KEY**：生产必须设置并持久化，否则重启后已加密的令牌/密码无法解密
+- **国内网络**：Dockerfile 已内置 `GOPROXY=https://goproxy.cn`；运行层镜像（gcr.io/distroless）如拉取失败，可从 `gcr.nju.edu.cn` 拉取后 retag 同名
 
 ## 环境变量
 
@@ -30,7 +76,8 @@ docker compose up -d --build
 | `DB_TYPE` | `sqlite` | `sqlite` / `postgres` |
 | `DSN` | `config.db` | sqlite 相对路径（解析到 CONFIG_DIR）或 PostgreSQL DSN，如 `host=localhost user=x password=x dbname=x port=5432 sslmode=disable` |
 | `SECRET_KEY` | 随机 | 配置令牌/密码加密密钥，**生产必须设置并持久化**（否则重启后密文无法解密） |
-| `REDIS_ADDR` | 空 | 设置则启用 Redis 缓存（目录树缓存） |
+| `REDIS_ADDR` | 空 | 设置则启用 Redis 目录树缓存（替代文件缓存 `cache/webdav_directory_cache_*.json`；两者 JSON 结构一致可互读） |
+| `REDIS_PASSWORD` | 空 | Redis 密码（仅在 `REDIS_ADDR` 非空时使用） |
 | `PORT` | `8066` | HTTP 端口 |
 | `SECURITY_CODE` | `alist-strm` | 忘记密码安全码 |
 | `LOG_RETENTION_DAYS` | `30` | 日志保留天数 |
@@ -50,6 +97,12 @@ cd web && npm install && npm run dev
 - **SQLite**：单文件、零配置，默认即可
 - **PostgreSQL**：`DB_TYPE=postgres` + DSN，多实例/集中管理场景
 
+## 目录树缓存
+
+- 默认**文件缓存**：`{CONFIG_DIR}/cache/webdav_directory_cache_{task_id}.json`，无需任何配置
+- 可选 **Redis 缓存**：设置 `REDIS_ADDR` 后启用（键 `strm_tools:cache:{task_id}`，无过期）。Redis 不可达时任务不受影响——读取失败自动走全量更新，写入失败仅记日志
+- 两种缓存 JSON 结构一致，切换配置即可迁移；`REDIS_ADDR` 从空切到非空后旧文件缓存自然废弃（不清理）
+
 ## 项目结构
 
 ```
@@ -68,7 +121,7 @@ internal/
     scheduler/       内置定时调度
     migrate/         存量数据迁移（启动时幂等执行）
     logger/          日志服务
-  util/              密码（bcrypt/pbkdf2/scrypt）、AES 加密
+  util/              密码（bcrypt）、AES 加密
   alist/             alist 管理 API（token 认证：/api/me 验证、/api/fs/list 列目录与刷新）
 web/                 Vue 3 + Element Plus 前端（构建产物 go:embed 嵌入）
 ```

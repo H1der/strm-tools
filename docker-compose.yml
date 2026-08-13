@@ -13,7 +13,7 @@ services:
       - PORT=8066
       - CONFIG_DIR=/config
       - TZ=Asia/Shanghai
-    restart: unless-stopped
+    restart: always
     healthcheck:
       test: ["CMD", "/strm-tools", "health"]
       interval: 30s
