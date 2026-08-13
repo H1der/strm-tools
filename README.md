@@ -37,6 +37,8 @@ services:
       - /path/to/output:/data     # .strm 输出目录（任务「输出目录」填 /data/...）
     environment:
       - SECRET_KEY=请改成自己的长随机串  # 必须持久化，否则重启后密文无法解密
+      - PUID=1024            # 宿主机用户 UID（`id -u <用户名>`），设为 NAS 用户可直读写其共享目录
+      - PGID=100             # 宿主机用户 GID（`id -g <用户名>`）
       - PORT=8066
       - CONFIG_DIR=/config
     restart: unless-stopped
@@ -58,8 +60,9 @@ docker compose up -d --build
 
 ### 部署注意事项
 
-- **非 root 用户**：容器内以 uid 65532（nonroot）运行；`CONFIG_DIR` 与 `/data` 挂载点由入口脚本自动 chown，自定义输出路径需手动 `chown 65532:65532`
-- **输出目录是容器内路径**：任务表单的「输出目录」填的是容器内路径（如 `/data/...`），需先把宿主机目录挂载进容器（见上方 volumes）
+- **PUID/PGID（推荐设置）**：应用默认以 uid 65532 运行，访问挂载的 NAS 共享目录会遇权限问题。把 `PUID`/`PGID` 设为宿主机用户的 ID（`id -u` / `id -g`），应用即以该用户身份运行，可读写其拥有的共享目录——这是 Sonarr/jellyfin 等媒体工具的通用做法
+- **非 root 用户**：`CONFIG_DIR` 与 `/data` 挂载点由入口脚本自动 chown 到 PUID/PGID；其他挂载路径的访问权由 PUID/PGID 决定
+- **输出目录是容器内路径**：任务表单的「输出目录」填的是容器内路径（如 `/my_netdisk/strm-output`），需先把宿主机目录挂载进容器（见上方 volumes）
 - **SECRET_KEY**：生产必须设置并持久化，否则重启后已加密的令牌/密码无法解密
 - **国内网络**：Dockerfile 已内置 `GOPROXY=https://goproxy.cn`；基础镜像均来自 Docker Hub（可配 registry mirror），不再依赖 gcr.io
 
