@@ -47,12 +47,7 @@ services:
       retries: 3
 ```
 
-⚠️ 首次启动前：镜像以**非 root 用户（uid 65532）**运行，挂载的宿主目录需赋予 65532 属主：
-
-```bash
-mkdir -p ./config /path/to/output
-sudo chown -R 65532:65532 ./config /path/to/output
-```
+启动即可，无需手动 chown——入口脚本会自动把 `CONFIG_DIR` 与约定输出目录 `/data` 改为应用用户（uid 65532）所有。自定义输出路径（非 `/data` 挂载点）仍需 `chown 65532:65532`。
 
 ### 方式二：本地构建
 
@@ -63,10 +58,10 @@ docker compose up -d --build
 
 ### 部署注意事项
 
-- **非 root 用户**：容器内以 uid 65532（nonroot）运行，所有 bind mount 的宿主目录必须 `chown 65532:65532`，否则应用无法写库/写文件
+- **非 root 用户**：容器内以 uid 65532（nonroot）运行；`CONFIG_DIR` 与 `/data` 挂载点由入口脚本自动 chown，自定义输出路径需手动 `chown 65532:65532`
 - **输出目录是容器内路径**：任务表单的「输出目录」填的是容器内路径（如 `/data/...`），需先把宿主机目录挂载进容器（见上方 volumes）
 - **SECRET_KEY**：生产必须设置并持久化，否则重启后已加密的令牌/密码无法解密
-- **国内网络**：Dockerfile 已内置 `GOPROXY=https://goproxy.cn`；运行层镜像（gcr.io/distroless）如拉取失败，可从 `gcr.nju.edu.cn` 拉取后 retag 同名
+- **国内网络**：Dockerfile 已内置 `GOPROXY=https://goproxy.cn`；基础镜像均来自 Docker Hub（可配 registry mirror），不再依赖 gcr.io
 
 ## 环境变量
 

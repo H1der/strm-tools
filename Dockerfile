@@ -21,8 +21,13 @@ COPY --from=web-build /cmd/server/webdist ./cmd/server/webdist
 RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /strm-tools ./cmd/server
 
 # ---- 运行层 ----
-FROM gcr.io/distroless/static-debian12:nonroot
+# alpine + 入口脚本：启动时自动 chown 挂载目录，再降权以 uid 65532 执行应用，
+# 避免 distroless 非 root 镜像常见的「数据卷不可写」首启问题
+FROM alpine:3.20
+RUN apk add --no-cache su-exec
 COPY --from=go-build /strm-tools /strm-tools
-EXPOSE 6000
+COPY docker-entrypoint.sh /docker-entrypoint.sh
+RUN chmod +x /docker-entrypoint.sh
+EXPOSE 8066
 VOLUME ["/config"]
-ENTRYPOINT ["/strm-tools"]
+ENTRYPOINT ["/docker-entrypoint.sh"]
