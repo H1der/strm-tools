@@ -1,45 +1,62 @@
 <template>
-  <div class="auth-page">
-    <el-card class="auth-card">
-      <template #header><h2 style="text-align: center">重置密码</h2></template>
-      <el-form :model="form" label-width="90px">
-        <el-form-item label="安全码">
-          <el-input v-model="form.security_code" placeholder="系统设置中的安全码" />
-        </el-form-item>
-        <el-form-item label="新密码">
-          <el-input v-model="form.new_password" type="password" show-password placeholder="至少 4 位" />
-        </el-form-item>
-        <el-form-item label="确认密码">
-          <el-input v-model="form.confirm_password" type="password" show-password />
-        </el-form-item>
-        <el-form-item>
-          <el-button type="primary" style="width: 100%" :loading="loading" @click="submit">重置密码</el-button>
-        </el-form-item>
-      </el-form>
-      <div style="text-align: center; font-size: 13px">
-        <router-link to="/login">返回登录</router-link>
-      </div>
-    </el-card>
-  </div>
+  <AuthShell eyebrow="账户恢复" title="重置密码" description="使用系统安全码设置新的登录密码。">
+    <el-form class="auth-form" :model="form" label-position="top" @keyup.enter="submit">
+      <el-form-item label="系统安全码">
+        <el-input v-model="form.security_code" size="large" autocomplete="off" placeholder="请输入系统设置中的安全码">
+          <template #prefix><el-icon><Key /></el-icon></template>
+        </el-input>
+      </el-form-item>
+      <el-form-item label="新密码">
+        <el-input
+          v-model="form.new_password"
+          type="password"
+          size="large"
+          show-password
+          autocomplete="new-password"
+          placeholder="至少 4 位"
+        >
+          <template #prefix><el-icon><Lock /></el-icon></template>
+        </el-input>
+      </el-form-item>
+      <el-form-item label="确认新密码">
+        <el-input
+          v-model="form.confirm_password"
+          type="password"
+          size="large"
+          show-password
+          autocomplete="new-password"
+          placeholder="请再次输入新密码"
+        >
+          <template #prefix><el-icon><Lock /></el-icon></template>
+        </el-input>
+      </el-form-item>
+      <el-button class="auth-submit" type="primary" size="large" :loading="loading" @click="submit">
+        重置密码
+      </el-button>
+    </el-form>
+    <p class="auth-back"><router-link to="/login">返回登录</router-link></p>
+  </AuthShell>
 </template>
 
 <script setup lang="ts">
 import { reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
+import { Key, Lock } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import api from '../api'
+import AuthShell from '../components/AuthShell.vue'
 
 const router = useRouter()
 const loading = ref(false)
 const form = reactive({ security_code: '', new_password: '', confirm_password: '' })
 
 async function submit() {
-  if (!form.security_code || !form.new_password) {
-    ElMessage.warning('请填写完整')
+  if (!form.security_code || !form.new_password || !form.confirm_password) {
+    ElMessage.warning('请完整填写安全码和密码')
     return
   }
   if (form.new_password !== form.confirm_password) {
-    ElMessage.warning('两次输入的密码不一致')
+    ElMessage.warning('两次输入的新密码不一致')
     return
   }
   loading.value = true
@@ -60,14 +77,24 @@ async function submit() {
 </script>
 
 <style scoped>
-.auth-page {
-  height: 100vh;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: linear-gradient(135deg, #1f2d3d 0%, #2b3a4d 100%);
+.auth-form :deep(.el-form-item) {
+  margin-bottom: 18px;
 }
-.auth-card {
-  width: 420px;
+
+.auth-form :deep(.el-form-item__label) {
+  margin-bottom: 7px;
+  color: var(--color-text);
+  font-weight: 600;
+}
+
+.auth-submit {
+  width: 100%;
+  margin-top: 4px;
+}
+
+.auth-back {
+  margin: 24px 0 0;
+  text-align: center;
+  font-size: 13px;
 }
 </style>
