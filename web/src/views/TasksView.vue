@@ -356,7 +356,7 @@ const form = reactive({
   engine_id: null as number | null, root_path: '', target_directory: '',
   download_enabled: false, download_min_interval: 0, download_max_interval: 1,
   concurrency: 8, update_mode: 'incremental', sync_delete: false, target_task_id: '',
-  interval_type: 'daily', interval_value: 1, cron_expr: '', enabled: true,
+  interval_type: 'hourly', interval_value: 1, cron_expr: '', enabled: true,
 })
 
 const isCreation = computed(() => ['strm_creation', 'strm_copy'].includes(form.task_mode))
@@ -505,7 +505,7 @@ function openCreate() {
     id: '', name: '', task_mode: 'strm_creation', engine_id: null, root_path: '',
     target_directory: '', download_enabled: false, download_min_interval: 0,
     download_max_interval: 1, concurrency: 8, update_mode: 'incremental', sync_delete: false,
-    target_task_id: '', interval_type: 'daily', interval_value: 1, cron_expr: '', enabled: true,
+    target_task_id: '', interval_type: 'hourly', interval_value: 1, cron_expr: '', enabled: true,
   })
   dialogVisible.value = true
 }
