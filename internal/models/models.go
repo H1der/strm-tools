@@ -65,8 +65,9 @@ type Task struct {
 	DownloadMaxInterval int // 秒
 	Concurrency         int // 并发遍历 worker 数（0 = 默认 8，上限 64）
 	UpdateMode          string `gorm:"size:16"` // incremental | full
+	SyncDelete          bool   // strm_copy 模式：同步删除开关（默认 false = 仅新增，开启后删除本地多余 .strm）
 	// 模式与定时（原 Task）
-	TaskMode     string `gorm:"size:32"` // strm_creation | strm_validation_quick | strm_validation_slow
+	TaskMode     string `gorm:"size:32"` // strm_creation | strm_validation_quick | strm_validation_slow | strm_copy
 	TargetTaskID *string `gorm:"size:36"` // 校验模式：校验目标（生成任务）
 	CronExpr     string `gorm:"size:64"`
 	IntervalType string `gorm:"size:16"` // minute|hourly|daily|weekly|monthly|custom

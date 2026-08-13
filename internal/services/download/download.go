@@ -17,6 +17,9 @@ type Task struct {
 	LocalDir string
 	FileName string // 解码后的本地文件名
 	Size     int64  // 期望大小（原版仅用于日志，不强制校验）
+	// SizeEqSkip 增量跳过大小：本地已存在且大小与之相等时跳过下载（strm 复制模式用）。
+	// 0 = 保持旧语义（本地已存在即跳过），strm_creation 的下载任务不传该字段，行为完全不变
+	SizeEqSkip int64
 }
 
 // Queue 下载队列：channel + worker goroutine
@@ -91,9 +94,16 @@ var hc = &http.Client{Timeout: 10 * time.Minute}
 // 返回 true 表示本次实际下载
 func DownloadFile(t *Task) (bool, error) {
 	localPath := filepath.Join(t.LocalDir, t.FileName)
-	if _, err := os.Stat(localPath); err == nil {
-		// 本地已存在，跳过
-		return false, nil
+	if st, err := os.Stat(localPath); err == nil {
+		if t.SizeEqSkip > 0 {
+			// strm 复制模式增量语义（taosync 普通模式同款）：大小相等 → 跳过；不等 → 覆盖下载
+			if st.Size() == t.SizeEqSkip {
+				return false, nil
+			}
+		} else {
+			// 旧语义（strm_creation 不传 SizeEqSkip）：本地已存在即跳过，行为零变化
+			return false, nil
+		}
 	}
 
 	req, err := http.NewRequest(http.MethodGet, t.URL, nil)

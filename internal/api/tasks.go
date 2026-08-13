@@ -48,6 +48,7 @@ type taskDTO struct {
 	DownloadMaxInterval int        `json:"download_max_interval"`
 	Concurrency         int        `json:"concurrency"`
 	UpdateMode          string     `json:"update_mode"`
+	SyncDelete          bool       `json:"sync_delete"` // strm_copy 模式：同步删除开关
 	TaskMode            string     `json:"task_mode"`
 	TargetTaskID        string     `json:"target_task_id"`
 	TargetTaskName      string     `json:"target_task_name"`
@@ -72,6 +73,7 @@ func (h *TaskHandler) toTaskDTO(t *models.Task) taskDTO {
 		DownloadMaxInterval: t.DownloadMaxInterval,
 		Concurrency:         t.Concurrency,
 		UpdateMode:          t.UpdateMode,
+		SyncDelete:          t.SyncDelete,
 		TaskMode:            t.TaskMode,
 		CronExpr:            t.CronExpr,
 		IntervalType:        t.IntervalType,
@@ -113,8 +115,8 @@ func (h *TaskHandler) list(c *gin.Context) {
 
 type taskReq struct {
 	Name     string `json:"name" binding:"required"`
-	TaskMode string `json:"task_mode" binding:"oneof=strm_creation strm_validation_quick strm_validation_slow"`
-	// strm_creation：引擎 + 路径 + 输出 + 下载 + 更新模式
+	TaskMode string `json:"task_mode" binding:"oneof=strm_creation strm_validation_quick strm_validation_slow strm_copy"`
+	// strm_creation / strm_copy：引擎 + 路径 + 输出 + 并发 + 下载间隔
 	EngineID            uint   `json:"engine_id"`
 	RootPath            string `json:"root_path"`
 	TargetDirectory     string `json:"target_directory"`
@@ -123,6 +125,7 @@ type taskReq struct {
 	DownloadMaxInterval int    `json:"download_max_interval"`
 	Concurrency         int    `json:"concurrency"`
 	UpdateMode          string `json:"update_mode"`
+	SyncDelete          bool   `json:"sync_delete"` // strm_copy 模式：同步删除开关
 	// strm_validation_*：校验目标（生成任务）
 	TargetTaskID string `json:"target_task_id"`
 	// 定时
@@ -133,7 +136,7 @@ type taskReq struct {
 }
 
 // validateMode 按任务模式条件校验：
-// 生成模式 → 引擎存在 + 远程路径/输出目录必填；校验模式 → 校验目标必填且为 strm_creation 任务
+// 生成/复制模式 → 引擎存在 + 远程路径/输出目录必填；校验模式 → 校验目标必填且为 strm_creation 任务
 func (h *TaskHandler) validateMode(req *taskReq) error {
 	if strings.HasPrefix(req.TaskMode, "strm_validation") {
 		if strings.TrimSpace(req.TargetTaskID) == "" {
@@ -151,7 +154,7 @@ func (h *TaskHandler) validateMode(req *taskReq) error {
 		}
 		return nil
 	}
-	// strm_creation
+	// strm_creation / strm_copy
 	if req.EngineID == 0 {
 		return errors.New("请选择引擎")
 	}
@@ -171,7 +174,7 @@ func (h *TaskHandler) validateMode(req *taskReq) error {
 	return nil
 }
 
-// applyModeFields 写入模式相关字段（生成字段或校验目标），模式切换时清理另一侧字段
+// applyModeFields 写入模式相关字段（生成/复制字段或校验目标），模式切换时清理另一侧字段
 func (h *TaskHandler) applyModeFields(t *models.Task, req *taskReq) {
 	if strings.HasPrefix(req.TaskMode, "strm_validation") {
 		targetID := strings.TrimSpace(req.TargetTaskID)
@@ -184,17 +187,27 @@ func (h *TaskHandler) applyModeFields(t *models.Task, req *taskReq) {
 		t.DownloadMaxInterval = 0
 		t.Concurrency = 0
 		t.UpdateMode = ""
+		t.SyncDelete = false
 		return
 	}
 	t.TargetTaskID = nil
 	t.EngineID = req.EngineID
 	t.RootPath = strings.TrimSpace(req.RootPath)
 	t.TargetDirectory = strings.TrimSpace(req.TargetDirectory)
-	t.DownloadEnabled = req.DownloadEnabled
+	t.Concurrency = req.Concurrency
 	t.DownloadMinInterval = req.DownloadMinInterval
 	t.DownloadMaxInterval = req.DownloadMaxInterval
-	t.Concurrency = req.Concurrency
+	if req.TaskMode == "strm_copy" {
+		// strm 复制：下载开关与更新模式不适用（D6），入库清空；同步删除开关保留
+		t.DownloadEnabled = false
+		t.UpdateMode = ""
+		t.SyncDelete = req.SyncDelete
+		return
+	}
+	// strm_creation
+	t.DownloadEnabled = req.DownloadEnabled
 	t.UpdateMode = req.UpdateMode
+	t.SyncDelete = false
 }
 
 // buildCron 生成 cron 表达式：预设间隔转换；custom 直接使用（5 段自动补秒）

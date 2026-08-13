@@ -7,6 +7,7 @@ import (
 
 	"strm-tools/internal/models"
 	"strm-tools/internal/services/runner"
+	"strm-tools/internal/services/strmcopy"
 	"strm-tools/internal/services/validator"
 
 	"github.com/robfig/cron/v3"
@@ -19,13 +20,14 @@ type Service struct {
 	cron *cron.Cron
 	run  *runner.Runner
 	val  *validator.Service
+	copy *strmcopy.Service
 
 	mu   sync.RWMutex            // 保护 ids/next 两个 map（并发请求下注册/注销互斥）
 	ids  map[string]cron.EntryID // taskID -> cron entry id
 	next map[string]time.Time    // taskID -> 下次执行时间
 }
 
-func New(db *gorm.DB, run *runner.Runner, val *validator.Service, tz string) *Service {
+func New(db *gorm.DB, run *runner.Runner, val *validator.Service, copySvc *strmcopy.Service, tz string) *Service {
 	loc, err := time.LoadLocation(tz)
 	if err != nil {
 		loc = time.Local
@@ -35,6 +37,7 @@ func New(db *gorm.DB, run *runner.Runner, val *validator.Service, tz string) *Se
 		cron: cron.New(cron.WithLocation(loc), cron.WithSeconds()),
 		run:  run,
 		val:  val,
+		copy: copySvc,
 		ids:  map[string]cron.EntryID{},
 		next: map[string]time.Time{},
 	}
@@ -104,6 +107,8 @@ func (s *Service) dispatch(t *models.Task) uint {
 		return s.val.Validate(t.ID, "quick")
 	case "strm_validation_slow":
 		return s.val.Validate(t.ID, "slow")
+	case "strm_copy":
+		return s.copy.Run(t.ID)
 	default:
 		return s.run.Run(t.ID)
 	}

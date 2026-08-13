@@ -11,6 +11,7 @@ import (
 	"strm-tools/internal/config"
 	"strm-tools/internal/services/runner"
 	"strm-tools/internal/services/scheduler"
+	"strm-tools/internal/services/strmcopy"
 	"strm-tools/internal/services/validator"
 
 	"github.com/gin-gonic/gin"
@@ -42,7 +43,8 @@ func newTestScheduler(t *testing.T, db *gorm.DB) *scheduler.Service {
 	cfg := &config.Config{ConfigDir: t.TempDir(), Timezone: "UTC"}
 	run := runner.New(db, cfg)
 	val := validator.New(db, run, cfg.ConfigDir)
-	return scheduler.New(db, run, val, cfg.Timezone)
+	copySvc := strmcopy.New(db, cfg)
+	return scheduler.New(db, run, val, copySvc, cfg.Timezone)
 }
 
 // doReq 发起请求；token 为空表示不携带 Authorization 头，body 为 nil 表示无请求体

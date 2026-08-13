@@ -88,10 +88,11 @@
             <el-option label="STRM 生成" value="strm_creation" />
             <el-option label="STRM 快速校验" value="strm_validation_quick" />
             <el-option label="STRM 慢速校验" value="strm_validation_slow" />
+            <el-option label="strm 复制" value="strm_copy" />
           </el-select>
         </el-form-item>
 
-        <!-- STRM 生成：引擎 + 路径选择器 + 输出 + 下载 + 更新模式 -->
+        <!-- STRM 生成 / strm 复制：引擎 + 路径选择器 + 输出 + 并发 + 下载间隔（公共字段） -->
         <template v-if="isCreation">
           <el-form-item label="引擎" required>
             <el-select v-model="form.engine_id" placeholder="请选择引擎" style="width: 100%" @change="onEngineChange">
@@ -116,8 +117,22 @@
               placeholder="点击选择输出目录"
             />
           </el-form-item>
-          <el-form-item label="下载功能">
-            <el-switch v-model="form.download_enabled" />
+          <!-- 下载功能与更新模式仅 STRM 生成适用（strm 复制全量复制 .strm，不适用） -->
+          <template v-if="form.task_mode === 'strm_creation'">
+            <el-form-item label="下载功能">
+              <el-switch v-model="form.download_enabled" />
+            </el-form-item>
+            <el-form-item label="更新模式">
+              <el-radio-group v-model="form.update_mode">
+                <el-radio value="incremental">增量</el-radio>
+                <el-radio value="full">全量</el-radio>
+              </el-radio-group>
+            </el-form-item>
+          </template>
+          <!-- strm 复制：同步删除开关（默认关 = 仅新增，对标 taosync method 0/1） -->
+          <el-form-item v-if="form.task_mode === 'strm_copy'" label="同步删除">
+            <el-switch v-model="form.sync_delete" />
+            <span style="margin-left: 8px; color: #909399; font-size: 12px">开启后删除本地在远端已不存在的 .strm 及空目录</span>
           </el-form-item>
           <el-form-item label="下载间隔(s)">
             <el-input-number v-model="form.download_min_interval" :min="0" :max="3600" /> ~
@@ -126,12 +141,6 @@
           <el-form-item label="并发数">
             <el-input-number v-model="form.concurrency" :min="1" :max="64" />
             <span style="margin-left: 8px; color: #909399; font-size: 12px">目录遍历 worker 数（越大越快，注意源站限流）</span>
-          </el-form-item>
-          <el-form-item label="更新模式">
-            <el-radio-group v-model="form.update_mode">
-              <el-radio value="incremental">增量</el-radio>
-              <el-radio value="full">全量</el-radio>
-            </el-radio-group>
           </el-form-item>
         </template>
 
@@ -192,6 +201,7 @@ interface TaskRow {
   download_max_interval: number
   concurrency: number
   update_mode: string
+  sync_delete: boolean
   task_mode: string
   target_task_id: string
   target_task_name: string
@@ -219,11 +229,12 @@ const form = reactive({
   id: '', name: '', task_mode: 'strm_creation',
   engine_id: null as number | null, root_path: '', target_directory: '',
   download_enabled: false, download_min_interval: 0, download_max_interval: 1,
-  concurrency: 8, update_mode: 'incremental', target_task_id: '',
+  concurrency: 8, update_mode: 'incremental', sync_delete: false, target_task_id: '',
   interval_type: 'daily', interval_value: 1, cron_expr: '', enabled: true,
 })
 
-const isCreation = computed(() => form.task_mode === 'strm_creation')
+// STRM 生成与 strm 复制共享公共字段（引擎/远程路径/输出目录/并发/下载间隔）
+const isCreation = computed(() => ['strm_creation', 'strm_copy'].includes(form.task_mode))
 const creationTasks = computed(() => tasks.value.filter((t) => t.task_mode === 'strm_creation'))
 
 // 表格数据：名称包含（忽略大小写）+ 状态匹配，前端即时过滤
@@ -258,7 +269,7 @@ const intervalHint = computed(() => {
 })
 
 function modeText(m: string) {
-  return { strm_creation: 'STRM 生成', strm_validation_quick: '快速校验', strm_validation_slow: '慢速校验' }[m] || m
+  return { strm_creation: 'STRM 生成', strm_validation_quick: '快速校验', strm_validation_slow: '慢速校验', strm_copy: 'strm 复制' }[m] || m
 }
 
 function fmt(s?: string) {
@@ -350,7 +361,8 @@ function openCreate() {
   Object.assign(form, {
     id: '', name: '', task_mode: 'strm_creation', engine_id: null, root_path: '',
     target_directory: '', download_enabled: false, download_min_interval: 0,
-    download_max_interval: 1, concurrency: 8, update_mode: 'incremental', target_task_id: '',
+    download_max_interval: 1, concurrency: 8, update_mode: 'incremental', sync_delete: false,
+    target_task_id: '',
     interval_type: 'daily', interval_value: 1, cron_expr: '', enabled: true,
   })
   dialogVisible.value = true
@@ -364,7 +376,8 @@ function openEdit(row: TaskRow) {
     download_enabled: row.download_enabled,
     download_min_interval: row.download_min_interval, download_max_interval: row.download_max_interval,
     concurrency: row.concurrency || 8,
-    update_mode: row.update_mode || 'incremental', target_task_id: row.target_task_id || '',
+    update_mode: row.update_mode || 'incremental', sync_delete: row.sync_delete || false,
+    target_task_id: row.target_task_id || '',
     interval_type: row.interval_type, interval_value: Number(row.interval_value) || 1,
     cron_expr: row.cron_expr, enabled: row.enabled,
   })

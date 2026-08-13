@@ -138,10 +138,12 @@ func BuildLocalTree(localRoot string, settings *Settings) (map[string]map[string
 	return localTree, err
 }
 
-// TraverseHooks 遍历回调：isVideo → 生成 strm；isDownload → 加入下载队列
+// TraverseHooks 遍历回调：isVideo → 生成 strm；isDownload → 加入下载队列；.strm → 复制入队
+// （OnStrm 非 nil 时 .strm 文件走复制分支，不参与视频/下载判定——strm 复制模式专用；既有模式不传则行为不变）
 type TraverseHooks struct {
 	OnVideo    func(entry *Entry, localDir string, remoteDir string) error
 	OnDownload func(entry *Entry, localDir string) error
+	OnStrm     func(entry *Entry, localDir string, remoteDir string) error
 }
 
 // Pacer 目录级全局限速器：所有 worker 共享一个实例（全局请求速率受限，与并发度解耦）
@@ -297,7 +299,12 @@ func (st *traverseState) processDir(
 			}
 		} else {
 			ext := strings.ToLower(strings.TrimPrefix(filepath.Ext(f.Name), "."))
-			if settings.VideoFormats[ext] {
+			if ext == "strm" && hooks != nil && hooks.OnStrm != nil {
+				// strm 复制模式：.strm 全量入队（不参与 SizeThresholdMB 大小阈值与 DownloadEnabled 判定）
+				if err := hooks.OnStrm(&f, localDir, decodedDir); err != nil {
+					logf("error", "strm 复制入队失败: %v", err)
+				}
+			} else if settings.VideoFormats[ext] {
 				stats.VideoFound.Add(1)
 				logf("info", "找到视频文件: %s", f.Name)
 				if hooks != nil && hooks.OnVideo != nil {
