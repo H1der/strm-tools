@@ -25,9 +25,9 @@ type Settings struct {
 
 // Entry 目录列表条目（自 webdav 包迁入，由 DirLister 实现返回）
 type Entry struct {
-	Href     string    // URL 编码、带 /dav 前缀的远程路径（递归与下载用）
-	Name     string    // 解码后的 basename
-	Size     int64     // 字节
+	Href     string // URL 编码、带 /dav 前缀的远程路径（递归与下载用）
+	Name     string // 解码后的 basename
+	Size     int64  // 字节
 	Modified time.Time
 	IsDir    bool
 }
@@ -40,11 +40,11 @@ type DirLister interface {
 
 // TreeEntry 目录树节点（对应原版 JSON 缓存结构）
 type TreeEntry struct {
-	Name      string      `json:"name"`
-	Size      int64       `json:"size"`
-	Modified  string      `json:"modified"` // RFC3339，与原版字符串比较语义一致
-	IsDir     bool        `json:"is_directory"`
-	Children  []TreeEntry `json:"children,omitempty"`
+	Name     string      `json:"name"`
+	Size     int64       `json:"size"`
+	Modified string      `json:"modified"` // RFC3339，与原版字符串比较语义一致
+	IsDir    bool        `json:"is_directory"`
+	Children []TreeEntry `json:"children,omitempty"`
 }
 
 // RunnerStats 一次遍历的统计（并发安全：并发遍历下多 worker 写入）
@@ -54,6 +54,7 @@ type RunnerStats struct {
 	DownloadFound atomic.Int64
 	Downloaded    atomic.Int64
 	StrmExisting  atomic.Int64
+	DirReused     atomic.Int64 // 增量复用跳过的目录数
 }
 
 // CacheStore 目录树缓存读写（文件缓存默认；Redis 可选接入点）
@@ -146,10 +147,14 @@ type TraverseHooks struct {
 	OnStrm     func(entry *Entry, localDir string, remoteDir string) error
 }
 
-// Pacer 目录级全局限速器：所有 worker 共享一个实例（全局请求速率受限，与并发度解耦）
+// Pacer 单个 worker 的请求限速器：两次请求之间随机等待 [min,max] 秒。
+// 每个 worker 持有独立实例 —— 全局速率 ≈ 并发数 / 平均间隔，并发数才能真正提速
+// （旧实现全局共享一个 Pacer，所有 worker 排队等待，并发度被限速器抵消）。
 type Pacer struct {
 	min int // 秒
 	max int // 秒
+
+	started bool // 该 worker 是否已发出过请求：首个请求不等待，避免启动即睡
 }
 
 func NewPacer(min, max int) *Pacer {
@@ -159,9 +164,14 @@ func NewPacer(min, max int) *Pacer {
 	return &Pacer{min: min, max: max}
 }
 
-// Wait 随机等待 [min,max] 秒（max<=0 立即返回）；ctx 取消时提前返回
+// Wait 首次调用立即返回，之后每次随机等待 [min,max] 秒（max<=0 立即返回）；ctx 取消时提前返回。
+// 非并发安全：一个实例只属于一个 worker goroutine。
 func (p *Pacer) Wait(ctx context.Context) {
 	if p.max <= 0 {
+		return
+	}
+	if !p.started {
+		p.started = true
 		return
 	}
 	delay := time.Duration(rand.Intn(p.max-p.min+1)+p.min) * time.Second
@@ -174,12 +184,34 @@ func (p *Pacer) Wait(ctx context.Context) {
 // traverseState 一次遍历的并发状态：visited 去重与 dirTree 装配均需互斥
 type traverseState struct {
 	mu      sync.Mutex
-	visited map[string]bool // 按 href 去重（与原实现一致）
+	visited map[string]bool        // 按 href 去重（与原实现一致）
 	dirTree map[string][]TreeEntry // 键 = 解码后的目录路径（entry.Name 语义）
+	// cached 上次运行缓存树的索引（键 = 解码后的完整远程路径）；nil 表示不复用
+	cached map[string]*TreeEntry
 }
 
-// Traverse 并发遍历远程目录并生成 .strm / 投递下载任务（worker 池 BFS + 目录级全局限速）。
-// 树的形状与每条目录的条目顺序与旧串行实现一致（缓存 JSON 格式不变）。
+// indexCache 把缓存树展开成「完整路径 → 节点」索引，供增量复用查找
+func indexCache(tree *[]TreeEntry) map[string]*TreeEntry {
+	if tree == nil {
+		return nil
+	}
+	idx := map[string]*TreeEntry{}
+	var walk func(nodes []TreeEntry)
+	walk = func(nodes []TreeEntry) {
+		for i := range nodes {
+			n := &nodes[i]
+			idx[n.Name] = n
+			if len(n.Children) > 0 {
+				walk(n.Children)
+			}
+		}
+	}
+	walk(*tree)
+	return idx
+}
+
+// Traverse 一次遍历的执行入口：worker 池 + 每 worker 独立限速 + 可选增量复用。
+// 树形状、条目顺序、缓存 JSON 格式与旧实现完全一致。
 func Traverse(
 	ctx context.Context,
 	client DirLister,
@@ -193,6 +225,9 @@ func Traverse(
 	logf func(level, format string, args ...any),
 ) ([]TreeEntry, error) {
 	st := &traverseState{visited: visited, dirTree: map[string][]TreeEntry{}}
+	if cfg.ReuseUnchanged {
+		st.cached = indexCache(cfg.PrevTree)
+	}
 	st.mu.Lock()
 	if st.visited[directory] {
 		st.mu.Unlock()
@@ -209,17 +244,18 @@ func Traverse(
 		n = 64
 	}
 
-	jobs := make(chan string, 4096)
+	jobs := make(chan dirJob, 4096)
 	var wg sync.WaitGroup
-	pacer := NewPacer(cfg.MinInterval, cfg.MaxInterval)
 
 	wg.Add(1)
-	jobs <- directory
+	jobs <- dirJob{path: directory}
 
 	for i := 0; i < n; i++ {
 		go func() {
-			for dir := range jobs {
-				st.processDir(ctx, client, dir, cfg, settings, localTree, stats, hooks, jobs, &wg, pacer, logf)
+			// 每个 worker 独立限速器：间隔只在同一 worker 的两次请求之间生效
+			pacer := NewPacer(cfg.MinInterval, cfg.MaxInterval)
+			for job := range jobs {
+				st.processDir(ctx, client, job, cfg, settings, localTree, stats, hooks, jobs, &wg, pacer, logf)
 				wg.Done()
 			}
 		}()
@@ -231,32 +267,43 @@ func Traverse(
 	return st.assembleRoot(decodedRoot), nil
 }
 
-// processDir 处理一个目录：限速 + 列表请求 + 条目分发（子目录去重入队）
+// dirJob 目录任务：replay 非空表示命中缓存、直接重放缓存条目（不发网络请求）
+type dirJob struct {
+	path   string  // URL 编码的远程路径（网络请求用）
+	replay []Entry // 缓存重放条目；nil = 需要请求 alist
+}
+
+// processDir 处理一个目录：限速 + 列表请求（或缓存重放）+ 条目分发（子目录去重入队）
 func (st *traverseState) processDir(
 	ctx context.Context,
 	client DirLister,
-	dir string,
+	job dirJob,
 	cfg *ConfigForTraverse,
 	settings *Settings,
 	localTree map[string]map[string]bool,
 	stats *RunnerStats,
 	hooks *TraverseHooks,
-	jobs chan string,
+	jobs chan dirJob,
 	wg *sync.WaitGroup,
 	pacer *Pacer,
 	logf func(level, format string, args ...any),
 ) {
-	decodedDir, _ := url.PathUnescape(dir)
-	logf("info", "尝试遍历目录: %s", decodedDir)
-
-	pacer.Wait(ctx)
-
-	entries, err := client.List(ctx, dir)
-	if err != nil {
-		logf("error", "列出目录失败 %s: %v", decodedDir, err)
-		return // 目录及其子树跳过（与旧串行语义一致）
+	decodedDir, _ := url.PathUnescape(job.path)
+	var entries []Entry
+	if job.replay != nil {
+		entries = job.replay
+		stats.DirReused.Add(1)
+		logf("info", "复用缓存目录（跳过请求）: %s", decodedDir)
+	} else {
+		logf("info", "尝试遍历目录: %s", decodedDir)
+		pacer.Wait(ctx)
+		var err error
+		entries, err = client.List(ctx, job.path)
+		if err != nil {
+			logf("error", "列出目录失败 %s: %v", decodedDir, err)
+			return // 目录及其子树跳过（与旧串行语义一致）
+		}
 	}
-
 	// 本地相对路径 = 远程路径去掉 rootpath 前缀
 	localRelative := strings.TrimPrefix(decodedDir, cfg.RootPath)
 	localRelative = strings.TrimPrefix(localRelative, "/")
@@ -291,9 +338,21 @@ func (st *traverseState) processDir(
 				tree = append(tree, entry)
 				continue
 			}
+			// 增量复用：缓存中该目录列表未变化且为叶子目录 → 直接重放缓存条目（不发请求）。
+			// 只复用叶子目录：父目录始终真实列表，深层结构变化仍能被发现。
+			if replay, ok := st.replayJob(decodedFull, entry.Modified); ok {
+				wg.Add(1)
+				select {
+				case jobs <- dirJob{path: f.Href, replay: replay}:
+				case <-ctx.Done():
+					wg.Done()
+				}
+				tree = append(tree, entry)
+				continue
+			}
 			wg.Add(1)
 			select {
-			case jobs <- f.Href:
+			case jobs <- dirJob{path: f.Href}:
 			case <-ctx.Done():
 				wg.Done() // 取消时丢弃该任务
 			}
@@ -306,7 +365,6 @@ func (st *traverseState) processDir(
 				}
 			} else if settings.VideoFormats[ext] {
 				stats.VideoFound.Add(1)
-				logf("info", "找到视频文件: %s", f.Name)
 				if hooks != nil && hooks.OnVideo != nil {
 					if err := hooks.OnVideo(&f, localDir, decodedDir); err != nil {
 						logf("error", "创建 .strm 失败: %v", err)
@@ -339,6 +397,56 @@ func (st *traverseState) processDir(
 	st.mu.Lock()
 	st.dirTree[decodedDir] = tree
 	st.mu.Unlock()
+}
+
+// replayJob 判断目录能否用缓存重放替代真实列表请求。
+// 条件：缓存里存在同名目录节点、修改时间一致、且该缓存子树内不含子目录（叶子目录）。
+// 只复用叶子目录是安全边界：父目录每次都会真实列表，新增/删除子目录必被发现；
+// 叶子目录内部的文件增删会改变 alist 返回的目录 modified 时间，从而命中失败、走真实请求。
+// 命中时把缓存子节点转成 Entry 供 processDir 统一走分类逻辑（生成 .strm / 下载 / 复制均不受影响）。
+func (st *traverseState) replayJob(path, modified string) ([]Entry, bool) {
+	if st.cached == nil {
+		return nil, false
+	}
+	prev, ok := st.cached[path]
+	if !ok || !prev.IsDir || prev.Modified != modified {
+		return nil, false
+	}
+	for _, c := range prev.Children {
+		if c.IsDir {
+			return nil, false // 非叶子目录：不复用，避免漏掉更深层变化
+		}
+	}
+	out := make([]Entry, 0, len(prev.Children))
+	for _, c := range prev.Children {
+		out = append(out, Entry{
+			// 缓存里 Name 存的是解码后的完整远程路径；Href 需要还原成 URL 编码形式，
+			// 否则下载链接里会带空格等未转义字符
+			Href:     escapeRemotePath(c.Name),
+			Name:     filepath.Base(c.Name),
+			Size:     c.Size,
+			Modified: parseTreeTime(c.Modified),
+			IsDir:    false,
+		})
+	}
+	return out, true
+}
+
+// escapeRemotePath 按路径段转义（与 alist 客户端的 escapePath 语义一致：分隔符保留）
+func escapeRemotePath(p string) string {
+	parts := strings.Split(p, "/")
+	for i := range parts {
+		parts[i] = url.PathEscape(parts[i])
+	}
+	return strings.Join(parts, "/")
+}
+
+// parseTreeTime 解析缓存里的 RFC3339 修改时间，失败回退零值
+func parseTreeTime(s string) time.Time {
+	if t, err := time.Parse(time.RFC3339, s); err == nil {
+		return t
+	}
+	return time.Time{}
 }
 
 // assembleRoot 从 dirTree 装配根树：子目录 Children 按解码路径查找，条目顺序与 List 一致
@@ -385,7 +493,7 @@ func CreateStrm(
 	}
 	strmFileName := strings.TrimSuffix(entry.Name, filepath.Ext(entry.Name)) + ".strm"
 	if localTree[relDir] != nil && localTree[relDir][strmFileName] {
-		logf("info", "跳过生成 .strm 文件（本地已存在）: %s", filepath.Join(localDir, strmFileName))
+		// 静默跳过：剧集目录每轮都会有大量已存在文件，逐条记日志会淹没日志表并拖慢遍历
 		stats.StrmExisting.Add(1)
 		return nil
 	}
@@ -410,4 +518,10 @@ type ConfigForTraverse struct {
 	MinInterval     int
 	MaxInterval     int
 	Concurrency     int // worker 池大小（0 或负 → 默认 8，上限 64）
+
+	// ReuseUnchanged 增量复用：上次缓存中该目录的修改时间与本次一致、且该目录内没有子目录（叶子目录）时，
+	// 直接用缓存条目替代网络列表请求。父目录始终真实列表，所以新增/删除子目录不会被漏掉。
+	// PrevTree 是上次运行保存的目录树。
+	ReuseUnchanged bool
+	PrevTree       *[]TreeEntry
 }

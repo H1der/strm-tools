@@ -262,6 +262,7 @@
                 <el-input-number v-model="form.download_max_interval" :min="0" :max="3600" controls-position="right" />
               </div>
             </div>
+            <span class="form-hint">每个并发线程在自己的两次请求之间随机等待该区间；总速率约等于并发数除以平均间隔。</span>
           </el-form-item>
           <el-form-item label="目录并发数">
             <el-input-number v-model="form.concurrency" :min="1" :max="64" controls-position="right" />

@@ -43,6 +43,7 @@ func (r *Runner) Run(taskID string) uint {
 	if r.running[taskID] {
 		r.mu.Unlock()
 		r.log.Info(0, taskID, 0, "任务 %s 正在运行中，跳过本次触发", taskID)
+		r.log.Flush() // 该路径没有任务收尾的 Flush，需要立即落库才能被看到
 		return 0
 	}
 	r.running[taskID] = true
@@ -63,7 +64,8 @@ func (r *Runner) Run(taskID string) uint {
 		return 0
 	}
 	runID := run.ID
-
+	// 日志走内存缓冲：任务结束时刷盘，保证本次运行的日志立即可见
+	defer r.log.Flush()
 	finish := func(status string, errMsg string) {
 		now := time.Now()
 		r.db.Model(&models.TaskRun{}).Where("id = ?", runID).Updates(map[string]any{
@@ -185,6 +187,9 @@ func (r *Runner) Run(taskID string) uint {
 		logf("info", "正在执行增量更新...")
 		cached, err := cache.Load(task.ID)
 		if err == nil && cached != nil {
+			// 增量复用：目录未变化时直接沿用缓存子树，不再请求该目录
+			traverseCfg.ReuseUnchanged = true
+			traverseCfg.PrevTree = cached
 			tree, err := strm.Traverse(ctx, ac, task.RootPath, traverseCfg, settings, localTree, stats, hooks, visited, logf)
 			if err != nil {
 				logf("error", "遍历失败: %v", err)
@@ -221,8 +226,13 @@ func (r *Runner) Run(taskID string) uint {
 	}
 
 	logf("info", "总共创建了 %d 个 .strm 文件", stats.StrmCreated.Load())
+	if n := stats.StrmExisting.Load(); n > 0 {
+		logf("info", "%d 个 .strm 文件已存在，未重复生成（未逐条记录）", n)
+	}
 	logf("info", "总共发现了 %d 个视频文件", stats.VideoFound.Load())
-
+	if n := stats.DirReused.Load(); n > 0 {
+		logf("info", "%d 个目录未变化，直接复用上次缓存（未发请求）", n)
+	}
 	if task.DownloadEnabled {
 		logf("info", "总共需要下载 %d 个文件", stats.DownloadFound.Load())
 		queue.Close() // 等待全部下载完成
