@@ -5,12 +5,12 @@
     <section class="surface">
       <div class="toolbar">
         <div class="toolbar__filters">
-          <el-select v-model="taskId" clearable filterable placeholder="全部任务" @change="load(true)">
+          <el-select v-model="taskId" clearable filterable placeholder="全部任务" @change="reload">
             <el-option v-for="task in tasks" :key="task.id" :label="task.name" :value="task.id" />
           </el-select>
         </div>
         <div class="toolbar__actions">
-          <el-button @click="load(true)">
+          <el-button :loading="loading" @click="load">
             <el-icon><Refresh /></el-icon>
             刷新
           </el-button>
@@ -53,25 +53,48 @@
       <el-empty v-else class="empty-block" description="暂无运行日志" />
 
       <footer class="log-footer">
-        <span>当前显示 {{ logs.length }} 条</span>
-        <el-button :disabled="!hasMore" @click="loadMore">加载更早日志</el-button>
+        <span>共 {{ total }} 条{{ total > pageSize ? `，第 ${page} / ${pageCount} 页` : '' }}</span>
+        <el-pagination
+          v-if="total > 0"
+          background
+          layout="sizes, prev, pager, next, jumper"
+          :total="total"
+          :current-page="page"
+          :page-size="pageSize"
+          :page-sizes="[20, 50, 100, 200]"
+          @update:current-page="onPageChange"
+          @update:page-size="onPageSizeChange"
+        />
       </footer>
     </section>
   </div>
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { Refresh } from '@element-plus/icons-vue'
 import api from '../api'
 import PageHeader from '../components/PageHeader.vue'
 import { formatDateTime } from '../utils/display'
 
+interface LogRow {
+  id: number
+  task_id: string
+  run_id: number
+  level: string
+  message: string
+  created_at: string
+}
+
 const tasks = ref<any[]>([])
-const logs = ref<any[]>([])
+const logs = ref<LogRow[]>([])
 const taskId = ref<string | undefined>()
-const beforeId = ref(0)
-const hasMore = ref(false)
+const page = ref(1)
+const pageSize = ref(50)
+const total = ref(0)
+const loading = ref(false)
+
+const pageCount = computed(() => Math.max(1, Math.ceil(total.value / pageSize.value)))
 
 function taskName(id: string) {
   return tasks.value.find((task) => task.id === id)?.name || ''
@@ -81,32 +104,44 @@ function levelText(level: string) {
   return level === 'error' ? '错误' : level === 'warning' ? '警告' : '信息'
 }
 
-async function load(reset: boolean) {
-  if (reset) {
-    beforeId.value = 0
-    logs.value = []
+async function load() {
+  loading.value = true
+  try {
+    const params: Record<string, string | number> = { page: page.value, page_size: pageSize.value }
+    if (taskId.value) params.task_id = taskId.value
+    const res = await api.get('/api/logs', { params })
+    logs.value = res.data.items || []
+    total.value = res.data.total || 0
+    // 当前页已超出范围（日志被清理或筛选变化）时回退到最后一页
+    if (!logs.value.length && total.value > 0 && page.value > pageCount.value) {
+      page.value = pageCount.value
+      return load()
+    }
+  } finally {
+    loading.value = false
   }
-  const params: Record<string, string | number> = { page_size: 100 }
-  if (taskId.value) params.task_id = taskId.value
-  if (beforeId.value) params.before_id = beforeId.value
-  const res = await api.get('/api/logs', { params })
-  if (res.data.length === 0) {
-    hasMore.value = false
-    return
-  }
-  logs.value.push(...res.data)
-  beforeId.value = res.data[res.data.length - 1].id
-  hasMore.value = res.data.length === 100
 }
 
-async function loadMore() {
-  await load(false)
+function onPageChange(value: number) {
+  page.value = value
+  load()
+}
+
+function onPageSizeChange(value: number) {
+  pageSize.value = value
+  page.value = 1
+  load()
+}
+
+function reload() {
+  page.value = 1
+  load()
 }
 
 onMounted(async () => {
   const response = await api.get('/api/tasks')
   tasks.value = response.data
-  load(true)
+  load()
 })
 </script>
 
@@ -149,11 +184,18 @@ onMounted(async () => {
 @media (max-width: 767px) {
   .log-footer {
     align-items: stretch;
-    flex-direction: column-reverse;
+    flex-direction: column;
   }
 
-  .log-footer .el-button {
-    width: 100%;
+  .log-footer .el-pagination {
+    flex-wrap: wrap;
+    justify-content: center;
+    row-gap: 8px;
+  }
+
+  .log-footer :deep(.el-pagination__sizes),
+  .log-footer :deep(.el-pagination__jump) {
+    display: none;
   }
 }
 </style>

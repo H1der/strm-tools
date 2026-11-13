@@ -12,7 +12,7 @@
 - ⬇️ 可选下载：字幕/图片/元数据文件下载队列（随机间隔、本地存在跳过）
 - ⏰ 定时任务：内置调度器（robfig/cron），任务存 DB 重启不丢；STRM 生成 / 快速校验 / 慢速校验 / strm 复制四种模式
 - ⚠️ STRM 校验：快扫（对照缓存树）/ 慢扫（逐链接请求验证）
-- 📋 日志：DB 存储、分页查询、保留期自动清理
+- 📋 日志：DB 存储（攒批写入）、分页查询、保留期自动清理
 - 🔧 工具：.strm 域名批量替换、版本检查
 - 🔐 认证：JWT + bcrypt
 
@@ -79,7 +79,7 @@ docker compose up -d --build
 | `REDIS_PASSWORD` | 空 | Redis 密码（仅在 `REDIS_ADDR` 非空时使用） |
 | `PORT` | `8066` | HTTP 端口 |
 | `SECURITY_CODE` | `alist-strm` | 忘记密码安全码 |
-| `LOG_RETENTION_DAYS` | `30` | 日志保留天数 |
+| `LOG_RETENTION_DAYS` | `30` | 日志保留天数（启动时清理一次，此后每 24 小时清理；≤0 关闭自动清理） |
 | `TIMEZONE` | `Asia/Shanghai` | 定时任务时区 |
 
 ## 本地开发

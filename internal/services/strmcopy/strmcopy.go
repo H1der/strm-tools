@@ -58,6 +58,7 @@ func (s *Service) Run(taskID string) uint {
 	if s.running[taskID] {
 		s.mu.Unlock()
 		s.log.Info(0, taskID, 0, "任务 %s 正在运行中，跳过本次触发", taskID)
+		s.log.Flush() // 该路径没有任务收尾的 Flush，需要立即落库才能被看到
 		return 0
 	}
 	s.running[taskID] = true
@@ -78,7 +79,8 @@ func (s *Service) Run(taskID string) uint {
 		return 0
 	}
 	runID := run.ID
-
+	// 日志走内存缓冲：任务结束时刷盘，保证本次运行的日志立即可见
+	defer s.log.Flush()
 	finish := func(status string, errMsg string) {
 		now := time.Now()
 		s.db.Model(&models.TaskRun{}).Where("id = ?", runID).Updates(map[string]any{

@@ -51,6 +51,8 @@ func (s *Service) Validate(taskID, mode string) uint {
 		return 0
 	}
 	runID := run.ID
+	// 日志走内存缓冲：任务结束时刷盘，保证本次运行的日志立即可见
+	defer s.log.Flush()
 	finish := func(status, msg string) {
 		now := time.Now()
 		s.db.Model(&models.TaskRun{}).Where("id = ?", runID).Updates(map[string]any{

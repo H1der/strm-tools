@@ -101,7 +101,7 @@ type Log struct {
 	RunID     uint      `gorm:"index" json:"run_id"`
 	Level     string    `gorm:"size:8" json:"level"`
 	Message   string    `gorm:"type:text" json:"message"`
-	CreatedAt time.Time `json:"created_at"`
+	CreatedAt time.Time `gorm:"index" json:"created_at"` // 保留期清理按此列删除，需索引
 }
 
 // InvalidTree STRM 失效目录树（对应旧版 invalid_file_trees/*.json）

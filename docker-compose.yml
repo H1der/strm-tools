@@ -12,6 +12,7 @@ services:
       - SECRET_KEY=${SECRET_KEY:-}
       - PORT=8066
       - CONFIG_DIR=/config
+      - LOG_RETENTION_DAYS=${LOG_RETENTION_DAYS:-30}
       - TZ=Asia/Shanghai
     restart: always
     healthcheck:

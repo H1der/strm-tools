@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"strm-tools/internal/config"
 	"strm-tools/internal/database"
@@ -93,15 +92,10 @@ func main() {
 
 	log.Printf("strm-tools %s 启动，端口 %s", version, cfg.Port)
 
-	// 日志保留期清理（每日一次）
+	// 日志保留期清理：启动即清一次，之后每 24 小时一次
 	logSvc := logger.New(db)
-	go func() {
-		ticker := time.NewTicker(24 * time.Hour)
-		defer ticker.Stop()
-		for range ticker.C {
-			_ = logSvc.Cleanup(cfg.LogRetentionDays)
-		}
-	}()
+	go logSvc.RunRetention(cfg.LogRetentionDays)
+	log.Printf("日志保留期：%d 天", cfg.LogRetentionDays)
 
 	if err := r.Run(":" + cfg.Port); err != nil {
 		log.Fatalf("服务启动失败: %v", err)
