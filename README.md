@@ -2,7 +2,7 @@
 
 用 Go (Gin) + Vue 重写的 alist-strm：遍历 alist 的目录生成 `.strm` 文件，支持可选下载、定时任务、STRM 校验。
 
-相比原版 Python 版：**单二进制部署、内存占用 ~20-50MB（原版 ~150-250MB）、无 Python 环境依赖、SQLite/PostgreSQL 双数据库**。
+相比原版 Python 版：**单二进制部署、无 Python 环境依赖、SQLite/PostgreSQL 双数据库**。
 
 ## 功能
 
@@ -101,6 +101,23 @@ cd web && npm install && npm run dev
 - 默认**文件缓存**：`{CONFIG_DIR}/cache/webdav_directory_cache_{task_id}.json`，无需任何配置
 - 可选 **Redis 缓存**：设置 `REDIS_ADDR` 后启用（键 `strm_tools:cache:{task_id}`，无过期）。Redis 不可达时任务不受影响——读取失败自动走全量更新，写入失败仅记日志
 - 两种缓存 JSON 结构一致，切换配置即可迁移；`REDIS_ADDR` 从空切到非空后旧文件缓存自然废弃（不清理）
+
+### 生成与增量更新
+
+生成任务按远程目录逐个检查本地文件。根目录和多层目录都按当前目录下的文件名匹配，已有同名 STRM 和附件会跳过，缺失文件可在下一轮补建。全量模式会重新列出远程目录。增量模式仅复用修改时间相同的叶子目录，依赖引擎在目录内容变化时更新修改时间。父目录仍会分页查询。目录请求失败时继续处理其他目录，并保留上次完整缓存。
+
+目录并发默认 8，上限 64。每个 worker 独立执行请求间隔设置，附件下载按原间隔执行。内存占用随远程目录树、待处理目录数和各 worker 当前目录的文件数增长。文件缓存使用紧凑 JSON，兼容旧版缩进格式。
+
+### 性能复测
+
+在项目根目录用 Go 编译基准程序，使用 Python 3 采样进程资源。Windows 采样需要 psutil。下例在隔离的临时目录中实写 1 万个 STRM，使用本机模拟的分页 HTTP 服务、SQLite 和文件缓存。
+
+```powershell
+go test -c -o "$env:TEMP/strm-bench.exe" ./bench
+python bench/measure.py "$env:TEMP/strm-bench.exe" result.jsonl --layout nested --videos 10000 --trials 5
+```
+
+Linux 可将可执行文件路径换成 `/tmp/strm-bench`。每轮依次测全量、无变化、增加 1% 视频（至少 1 个）。`--layout flat` 为根目录，`shallow` 为单层，`nested` 为多级，`paced` 为根目录一对一字幕且下载间隔固定 1 秒。可用 `--latency 25` 注入每次列表请求的延迟（毫秒）。输出按行追加，前后版本应使用不同的结果文件。取各阶段 `ms` 的中位数，配合 `sha256` 和文件数核对结果。记录的 CPU、RSS、读写量包含模拟服务，文件内容校验在计时外执行。
 
 ## 项目结构
 

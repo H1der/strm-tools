@@ -3,13 +3,14 @@ package strm
 import (
 	"context"
 	"encoding/json"
-	"io/fs"
+	"io"
 	"math/rand"
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -55,6 +56,7 @@ type RunnerStats struct {
 	Downloaded    atomic.Int64
 	StrmExisting  atomic.Int64
 	DirReused     atomic.Int64 // 增量复用跳过的目录数
+	ListFailed    atomic.Bool  // 列表失败时本次树不完整，不能作为下一轮的缓存
 }
 
 // CacheStore 目录树缓存读写（文件缓存默认；Redis 可选接入点）
@@ -88,61 +90,75 @@ func (s *FileCacheStore) Save(taskID string, tree *[]TreeEntry) error {
 	if err := os.MkdirAll(s.CacheDir, 0o777); err != nil {
 		return err
 	}
-	data, err := json.MarshalIndent(tree, "", "  ")
+	data, err := json.Marshal(tree)
 	if err != nil {
 		return err
 	}
 	return os.WriteFile(s.cachePath(taskID), data, 0o777)
 }
 
-// CompareTrees 比较两个目录树（原版 compare_directory_trees 语义）
+// CompareTrees 按远端顺序比较，包括祖先时间戳未改变的子目录。
 func CompareTrees(a, b *[]TreeEntry) bool {
-	if a == nil || b == nil || len(*a) != len(*b) {
-		return false
-	}
-	for i := range *a {
-		ta, tb := (*a)[i], (*b)[i]
-		if ta.Name != tb.Name || ta.Size != tb.Size || ta.Modified != tb.Modified {
-			return false
-		}
-	}
-	return true
+	return a != nil && b != nil && slices.EqualFunc(*a, *b, equalEntry)
 }
 
-// BuildLocalTree 扫描本地目录：记录 .strm 及待下载文件（原版 build_local_directory_tree）
-func BuildLocalTree(localRoot string, settings *Settings) (map[string]map[string]bool, error) {
-	localTree := map[string]map[string]bool{}
-	err := filepath.WalkDir(localRoot, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.IsDir() {
+func equalEntry(a, b TreeEntry) bool {
+	return a.Name == b.Name && a.Size == b.Size && a.Modified == b.Modified &&
+		a.IsDir == b.IsDir && slices.EqualFunc(a.Children, b.Children, equalEntry)
+}
+
+// prepareOutputDir 只检查本次遍历到达的目录。索引键是当前目录下的原始文件名，
+// 根目录与多级目录共用同一套规则。每个 worker 处理完目录后即可释放索引。
+func prepareOutputDir(dir string, scan bool, logf func(string, string, ...any)) map[string]bool {
+	info, err := os.Stat(dir)
+	if os.IsNotExist(err) {
+		// 父目录在分发子任务前已建好。新建成功的目录可以跳过枚举。
+		if err := os.Mkdir(dir, 0o777); err == nil {
+			if runtime.GOOS != "windows" {
+				_ = os.Chmod(dir, 0o777)
+			}
 			return nil
 		}
-		rel, relErr := filepath.Rel(localRoot, p)
-		if relErr != nil {
+		// 任务根可以位于尚未创建的多级本地路径内。
+		if err := os.MkdirAll(dir, 0o777); err != nil {
+			logf("error", "创建本地目录失败 %s: %v", dir, err)
 			return nil
 		}
-		dir := filepath.Dir(rel)
-		ext := strings.ToLower(strings.TrimPrefix(filepath.Ext(d.Name()), "."))
-		need := strings.HasSuffix(strings.ToLower(d.Name()), ".strm") ||
-			settings.SubtitleFormats[ext] || settings.ImageFormats[ext] || settings.MetadataFormats[ext]
-		if !need {
-			return nil
-		}
-		if localTree[dir] == nil {
-			localTree[dir] = map[string]bool{}
-		}
-		localTree[dir][d.Name()] = true
+		info, err = os.Stat(dir)
+	}
+	if err == nil && info.IsDir() && info.Mode().Perm() != 0o777 {
+		_ = os.Chmod(dir, 0o777)
+	}
+	if !scan {
 		return nil
-	})
-	return localTree, err
+	}
+	f, err := os.Open(dir)
+	if err != nil {
+		logf("error", "读取本地目录失败 %s: %v", dir, err)
+		return nil
+	}
+	defer f.Close()
+	files := make(map[string]bool)
+	for {
+		entries, err := f.ReadDir(512)
+		for _, entry := range entries {
+			if !entry.IsDir() {
+				files[entry.Name()] = true
+			}
+		}
+		if err != nil {
+			if err != io.EOF {
+				logf("error", "读取本地目录失败 %s: %v", dir, err)
+			}
+			return files
+		}
+	}
 }
 
 // TraverseHooks 遍历回调：isVideo → 生成 strm；isDownload → 加入下载队列；.strm → 复制入队
 // （OnStrm 非 nil 时 .strm 文件走复制分支，不参与视频/下载判定——strm 复制模式专用；既有模式不传则行为不变）
 type TraverseHooks struct {
-	OnVideo    func(entry *Entry, localDir string, remoteDir string) error
+	OnVideo    func(entry *Entry, localDir string, existing map[string]bool) error
 	OnDownload func(entry *Entry, localDir string) error
 	OnStrm     func(entry *Entry, localDir string, remoteDir string) error
 }
@@ -181,16 +197,17 @@ func (p *Pacer) Wait(ctx context.Context) {
 	}
 }
 
-// traverseState 一次遍历的并发状态：visited 去重与 dirTree 装配均需互斥
 type traverseState struct {
-	mu      sync.Mutex
-	visited map[string]bool        // 按 href 去重（与原实现一致）
-	dirTree map[string][]TreeEntry // 键 = 解码后的目录路径（entry.Name 语义）
-	// cached 上次运行缓存树的索引（键 = 解码后的完整远程路径）；nil 表示不复用
-	cached map[string]*TreeEntry
+	client   DirLister
+	cfg      *ConfigForTraverse
+	settings *Settings
+	stats    *RunnerStats
+	hooks    *TraverseHooks
+	logf     func(string, string, ...any)
+	cached   map[string]*TreeEntry
 }
 
-// indexCache 把缓存树展开成「完整路径 → 节点」索引，供增量复用查找
+// indexCache 只索引目录节点，文件由所属目录持有。
 func indexCache(tree *[]TreeEntry) map[string]*TreeEntry {
 	if tree == nil {
 		return nil
@@ -200,6 +217,9 @@ func indexCache(tree *[]TreeEntry) map[string]*TreeEntry {
 	walk = func(nodes []TreeEntry) {
 		for i := range nodes {
 			n := &nodes[i]
+			if !n.IsDir {
+				continue
+			}
 			idx[n.Name] = n
 			if len(n.Children) > 0 {
 				walk(n.Children)
@@ -218,185 +238,186 @@ func Traverse(
 	directory string,
 	cfg *ConfigForTraverse,
 	settings *Settings,
-	localTree map[string]map[string]bool,
 	stats *RunnerStats,
 	hooks *TraverseHooks,
 	visited map[string]bool,
 	logf func(level, format string, args ...any),
 ) ([]TreeEntry, error) {
-	st := &traverseState{visited: visited, dirTree: map[string][]TreeEntry{}}
+	if visited[directory] {
+		return nil, nil
+	}
+	visited[directory] = true
+	st := &traverseState{
+		client: client, cfg: cfg, settings: settings,
+		stats: stats, hooks: hooks, logf: logf,
+	}
 	if cfg.ReuseUnchanged {
 		st.cached = indexCache(cfg.PrevTree)
 	}
-	st.mu.Lock()
-	if st.visited[directory] {
-		st.mu.Unlock()
-		return nil, nil
-	}
-	st.visited[directory] = true
-	st.mu.Unlock()
-
 	n := cfg.Concurrency
 	if n <= 0 {
 		n = 8
 	}
-	if n > 64 {
-		n = 64
-	}
-
-	jobs := make(chan dirJob, 4096)
-	var wg sync.WaitGroup
-
-	wg.Add(1)
-	jobs <- dirJob{path: directory}
-
-	for i := 0; i < n; i++ {
+	jobs := make(chan dirJob)
+	results := make(chan dirResult)
+	for i := 0; i < min(n, 64); i++ {
 		go func() {
-			// 每个 worker 独立限速器：间隔只在同一 worker 的两次请求之间生效
 			pacer := NewPacer(cfg.MinInterval, cfg.MaxInterval)
 			for job := range jobs {
-				st.processDir(ctx, client, job, cfg, settings, localTree, stats, hooks, jobs, &wg, pacer, logf)
-				wg.Done()
+				results <- st.processDir(ctx, job, pacer)
 			}
 		}()
 	}
-	wg.Wait()
+	// 调度器独占待办列表、visited 和目录结果。worker 只交还一次结果，
+	// 即使所有目录同时产生子任务，也始终有人接收。
+	pending := []dirJob{{path: directory}}
+	dirs := make(map[string][]TreeEntry)
+	active := 0
+	for {
+		if ctx.Err() != nil {
+			pending = nil
+		}
+		if active == 0 && len(pending) == 0 {
+			break
+		}
+		var send chan dirJob
+		var next dirJob
+		if len(pending) > 0 {
+			send, next = jobs, pending[0]
+		}
+		select {
+		case send <- next:
+			pending[0] = dirJob{}
+			pending = pending[1:]
+			active++
+		case result := <-results:
+			active--
+			dirs[result.path] = result.entries
+			for _, child := range result.children {
+				if !visited[child.path] {
+					visited[child.path] = true
+					pending = append(pending, child)
+				}
+			}
+		}
+	}
 	close(jobs)
-
-	decodedRoot, _ := url.PathUnescape(directory)
-	return st.assembleRoot(decodedRoot), nil
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	// 各目录的切片已经按远端顺序填好，只连接切片，不复制整棵树。
+	for _, entries := range dirs {
+		for i := range entries {
+			if entries[i].IsDir {
+				entries[i].Children = dirs[entries[i].Name]
+			}
+		}
+	}
+	return dirs[decodedPath(directory)], nil
 }
 
-// dirJob 目录任务：replay 非空表示命中缓存、直接重放缓存条目（不发网络请求）
 type dirJob struct {
-	path   string  // URL 编码的远程路径（网络请求用）
-	replay []Entry // 缓存重放条目；nil = 需要请求 alist
+	path     string
+	modified string
 }
 
-// processDir 处理一个目录：限速 + 列表请求（或缓存重放）+ 条目分发（子目录去重入队）
-func (st *traverseState) processDir(
-	ctx context.Context,
-	client DirLister,
-	job dirJob,
-	cfg *ConfigForTraverse,
-	settings *Settings,
-	localTree map[string]map[string]bool,
-	stats *RunnerStats,
-	hooks *TraverseHooks,
-	jobs chan dirJob,
-	wg *sync.WaitGroup,
-	pacer *Pacer,
-	logf func(level, format string, args ...any),
-) {
-	decodedDir, _ := url.PathUnescape(job.path)
-	var entries []Entry
-	if job.replay != nil {
-		entries = job.replay
-		stats.DirReused.Add(1)
-		logf("info", "复用缓存目录（跳过请求）: %s", decodedDir)
+type dirResult struct {
+	path     string
+	entries  []TreeEntry
+	children []dirJob
+}
+
+func decodedPath(path string) string {
+	if decoded, err := url.PathUnescape(path); err == nil {
+		return decoded
+	}
+	return path
+}
+
+func (st *traverseState) processDir(ctx context.Context, job dirJob, pacer *Pacer) dirResult {
+	dir := decodedPath(job.path)
+	result := dirResult{path: dir, entries: []TreeEntry{}}
+	if ctx.Err() != nil {
+		return result
+	}
+	entries, reused := st.replayJob(dir, job.modified)
+	if reused {
+		st.stats.DirReused.Add(1)
+		st.logf("info", "复用缓存目录（跳过请求）: %s", dir)
 	} else {
-		logf("info", "尝试遍历目录: %s", decodedDir)
+		st.logf("info", "尝试遍历目录: %s", dir)
 		pacer.Wait(ctx)
+		if ctx.Err() != nil {
+			return result
+		}
 		var err error
-		entries, err = client.List(ctx, job.path)
+		entries, err = st.client.List(ctx, job.path)
 		if err != nil {
-			logf("error", "列出目录失败 %s: %v", decodedDir, err)
-			return // 目录及其子树跳过（与旧串行语义一致）
+			st.stats.ListFailed.Store(true)
+			st.logf("error", "列出目录失败 %s: %v", dir, err)
+			return result
 		}
 	}
-	// 本地相对路径 = 远程路径去掉 rootpath 前缀
-	localRelative := strings.TrimPrefix(decodedDir, cfg.RootPath)
-	localRelative = strings.TrimPrefix(localRelative, "/")
-	localDir := filepath.Join(cfg.TargetDirectory, filepath.FromSlash(localRelative))
-	if err := os.MkdirAll(localDir, 0o777); err == nil {
-		_ = os.Chmod(localDir, 0o777)
+	localRelative := strings.TrimPrefix(strings.TrimPrefix(dir, st.cfg.RootPath), "/")
+	localDir := filepath.Join(st.cfg.TargetDirectory, filepath.FromSlash(localRelative))
+	// 只有子目录时不枚举本地文件，常见于媒体库根和分类目录。
+	scan := st.cfg.DownloadEnabled || (st.hooks != nil && st.hooks.OnVideo != nil)
+	if scan {
+		scan = slices.ContainsFunc(entries, func(e Entry) bool { return !e.IsDir })
 	}
-
-	tree := make([]TreeEntry, 0, len(entries))
-	for _, f := range entries {
-		// 原版语义：缓存树 name = URL 解码后的完整远程路径
-		decodedFull := f.Href
-		if d, err := url.PathUnescape(f.Href); err == nil {
-			decodedFull = d
+	existing := prepareOutputDir(localDir, scan, st.logf)
+	if reused {
+		result.entries = st.cached[dir].Children
+	} else {
+		result.entries = make([]TreeEntry, len(entries))
+	}
+	for i := range entries {
+		if ctx.Err() != nil {
+			break
 		}
-		entry := TreeEntry{
-			Name:     decodedFull,
-			Size:     f.Size,
-			Modified: f.Modified.Format(time.RFC3339),
-			IsDir:    f.IsDir,
+		f := &entries[i]
+		if !reused {
+			result.entries[i] = TreeEntry{
+				Name: decodedPath(f.Href), Size: f.Size,
+				Modified: f.Modified.Format(time.RFC3339), IsDir: f.IsDir,
+			}
 		}
-
 		if f.IsDir {
-			st.mu.Lock()
-			dup := st.visited[f.Href]
-			if !dup {
-				st.visited[f.Href] = true
-			}
-			st.mu.Unlock()
-			if dup {
-				// 已遍历过（路径别名等边缘场景）：条目保留、无子节点，与原实现一致
-				tree = append(tree, entry)
-				continue
-			}
-			// 增量复用：缓存中该目录列表未变化且为叶子目录 → 直接重放缓存条目（不发请求）。
-			// 只复用叶子目录：父目录始终真实列表，深层结构变化仍能被发现。
-			if replay, ok := st.replayJob(decodedFull, entry.Modified); ok {
-				wg.Add(1)
-				select {
-				case jobs <- dirJob{path: f.Href, replay: replay}:
-				case <-ctx.Done():
-					wg.Done()
-				}
-				tree = append(tree, entry)
-				continue
-			}
-			wg.Add(1)
-			select {
-			case jobs <- dirJob{path: f.Href}:
-			case <-ctx.Done():
-				wg.Done() // 取消时丢弃该任务
-			}
+			result.children = append(result.children, dirJob{path: f.Href, modified: result.entries[i].Modified})
 		} else {
-			ext := strings.ToLower(strings.TrimPrefix(filepath.Ext(f.Name), "."))
-			if ext == "strm" && hooks != nil && hooks.OnStrm != nil {
-				// strm 复制模式：.strm 全量入队（不参与 SizeThresholdMB 大小阈值与 DownloadEnabled 判定）
-				if err := hooks.OnStrm(&f, localDir, decodedDir); err != nil {
-					logf("error", "strm 复制入队失败: %v", err)
-				}
-			} else if settings.VideoFormats[ext] {
-				stats.VideoFound.Add(1)
-				if hooks != nil && hooks.OnVideo != nil {
-					if err := hooks.OnVideo(&f, localDir, decodedDir); err != nil {
-						logf("error", "创建 .strm 失败: %v", err)
-					}
-				}
-			} else if cfg.DownloadEnabled &&
-				(settings.SubtitleFormats[ext] || settings.ImageFormats[ext] || settings.MetadataFormats[ext]) {
-				// 本地已存在则跳过
-				relDir, _ := filepath.Rel(cfg.TargetDirectory, localDir)
-				relDir = filepath.ToSlash(relDir)
-				if relDir == "." {
-					relDir = ""
-				}
-				if localTree[relDir] != nil && localTree[relDir][filepath.Base(f.Name)] {
-					logf("info", "跳过文件下载: %s（本地已存在）", f.Name)
-					continue
-				}
-				stats.DownloadFound.Add(1)
-				logf("info", "找到需要下载的文件: %s", f.Name)
-				if hooks != nil && hooks.OnDownload != nil {
-					if err := hooks.OnDownload(&f, localDir); err != nil {
-						logf("error", "加入下载队列失败: %v", err)
-					}
-				}
+			st.processFile(f, localDir, dir, existing)
+		}
+	}
+	return result
+}
+
+func (st *traverseState) processFile(f *Entry, localDir, remoteDir string, existing map[string]bool) {
+	ext := strings.ToLower(strings.TrimPrefix(filepath.Ext(f.Name), "."))
+	switch {
+	case ext == "strm" && st.hooks != nil && st.hooks.OnStrm != nil:
+		if err := st.hooks.OnStrm(f, localDir, remoteDir); err != nil {
+			st.logf("error", "strm 复制入队失败: %v", err)
+		}
+	case st.settings.VideoFormats[ext]:
+		st.stats.VideoFound.Add(1)
+		if st.hooks != nil && st.hooks.OnVideo != nil {
+			if err := st.hooks.OnVideo(f, localDir, existing); err != nil {
+				st.logf("error", "创建 .strm 失败: %v", err)
 			}
 		}
-		tree = append(tree, entry)
+	case st.cfg.DownloadEnabled && (st.settings.SubtitleFormats[ext] || st.settings.ImageFormats[ext] || st.settings.MetadataFormats[ext]):
+		if existing[f.Name] {
+			st.logf("info", "跳过文件下载: %s（本地已存在）", f.Name)
+			return
+		}
+		st.stats.DownloadFound.Add(1)
+		st.logf("info", "找到需要下载的文件: %s", f.Name)
+		if st.hooks != nil && st.hooks.OnDownload != nil {
+			if err := st.hooks.OnDownload(f, localDir); err != nil {
+				st.logf("error", "加入下载队列失败: %v", err)
+			}
+		}
 	}
-
-	st.mu.Lock()
-	st.dirTree[decodedDir] = tree
-	st.mu.Unlock()
 }
 
 // replayJob 判断目录能否用缓存重放替代真实列表请求。
@@ -409,7 +430,7 @@ func (st *traverseState) replayJob(path, modified string) ([]Entry, bool) {
 		return nil, false
 	}
 	prev, ok := st.cached[path]
-	if !ok || !prev.IsDir || prev.Modified != modified {
+	if !ok || !prev.IsDir || modified == "" || prev.Modified != modified {
 		return nil, false
 	}
 	for _, c := range prev.Children {
@@ -449,33 +470,13 @@ func parseTreeTime(s string) time.Time {
 	return time.Time{}
 }
 
-// assembleRoot 从 dirTree 装配根树：子目录 Children 按解码路径查找，条目顺序与 List 一致
-func (st *traverseState) assembleRoot(root string) []TreeEntry {
-	var assemble func(dir string) []TreeEntry
-	assemble = func(dir string) []TreeEntry {
-		st.mu.Lock()
-		entries := st.dirTree[dir]
-		st.mu.Unlock()
-		out := make([]TreeEntry, 0, len(entries))
-		for _, e := range entries {
-			if e.IsDir {
-				e.Children = assemble(e.Name)
-			}
-			out = append(out, e)
-		}
-		return out
-	}
-	return assemble(root)
-}
-
 // CreateStrm 生成 .strm 文件（原版 create_strm_file）
 func CreateStrm(
 	client DirLister,
 	entry *Entry,
 	settings *Settings,
 	localDir string,
-	localTree map[string]map[string]bool,
-	targetDirectory string,
+	existing map[string]bool,
 	stats *RunnerStats,
 	logf func(level, format string, args ...any),
 ) error {
@@ -485,14 +486,8 @@ func CreateStrm(
 		return nil
 	}
 
-	// 本地相对路径
-	relDir, _ := filepath.Rel(targetDirectory, localDir)
-	relDir = filepath.ToSlash(relDir)
-	if relDir == "." {
-		relDir = ""
-	}
 	strmFileName := strings.TrimSuffix(entry.Name, filepath.Ext(entry.Name)) + ".strm"
-	if localTree[relDir] != nil && localTree[relDir][strmFileName] {
+	if existing[strmFileName] {
 		// 静默跳过：剧集目录每轮都会有大量已存在文件，逐条记日志会淹没日志表并拖慢遍历
 		stats.StrmExisting.Add(1)
 		return nil
@@ -501,10 +496,23 @@ func CreateStrm(
 	// .strm 内容 = alist /d/ 下载链接（原版语义：href 去 /dav 前缀）
 	link := client.DownloadURL(entry.Href)
 	strmPath := filepath.Join(localDir, strmFileName)
-	if err := os.WriteFile(strmPath, []byte(link), 0o777); err != nil {
+	file, err := os.OpenFile(strmPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o777)
+	if err != nil {
 		return err
 	}
-	_ = os.Chmod(strmPath, 0o777)
+	_, err = file.WriteString(link)
+	// POSIX 上补齐被 umask 过滤的权限。Windows 只区分只读位，
+	// 成功以写模式打开的普通文件已经可写。
+	if err == nil && runtime.GOOS != "windows" {
+		_ = file.Chmod(0o777)
+	}
+	closeErr := file.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
 	stats.StrmCreated.Add(1)
 	logf("info", ".strm 文件已创建: %s", strmPath)
 	return nil

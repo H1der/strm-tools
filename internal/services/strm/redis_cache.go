@@ -21,6 +21,10 @@ func NewRedisCacheStore(addr, password string) *RedisCacheStore {
 	}
 }
 
+func (s *RedisCacheStore) Close() error {
+	return s.client.Close()
+}
+
 func (s *RedisCacheStore) key(taskID string) string {
 	return "strm_tools:cache:" + taskID
 }

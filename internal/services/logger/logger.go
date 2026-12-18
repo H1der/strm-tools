@@ -26,12 +26,14 @@ const (
 	defaultPageSize = 50
 	maxPageSize     = 500
 )
+
 // Service 运行日志：写 DB（logs 表），支持分页查询与保留期清理。
 // 写入走内存缓冲：攒够 logFlushSize 条或每 logFlushInterval 刷一次盘，
 // 避免遍历上万文件时每条日志一次 fsync 把 worker 拖住。
 type Service struct {
 	db *gorm.DB
 
+	flushMu   sync.Mutex // 仅一个批次写库，避免多个 worker 同时争用 SQLite 写锁
 	mu        sync.Mutex
 	buf       []models.Log // 待写日志缓冲（受 mu 保护）
 	startOnce sync.Once
@@ -43,7 +45,7 @@ func New(db *gorm.DB) *Service {
 
 // Log 记录一条日志：先进缓冲，达到批大小则立即刷盘。
 func (s *Service) Log(configID uint, taskID string, runID uint, level, format string, args ...any) {
-	s.startOnce.Do(func() { go s.flushLoop() })
+	s.startOnce.Do(func() { go s.flushLoop(logFlushInterval) })
 
 	entry := models.Log{
 		ConfigID:  configID,
@@ -60,13 +62,13 @@ func (s *Service) Log(configID uint, taskID string, runID uint, level, format st
 	s.mu.Unlock()
 
 	if full {
-		s.Flush()
+		s.flush(true)
 	}
 }
 
 // flushLoop 定时兜底刷盘：写入稀疏时也能让日志在 logFlushInterval 内落库。
-func (s *Service) flushLoop() {
-	ticker := time.NewTicker(logFlushInterval)
+func (s *Service) flushLoop(interval time.Duration) {
+	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for range ticker.C {
 		s.Flush()
@@ -76,13 +78,21 @@ func (s *Service) flushLoop() {
 // Flush 把缓冲中的日志批量写入数据库（幂等，可在任务结束时主动调用）。
 // 写入失败只打印到标准日志，不回填缓冲——避免故障时内存无限增长。
 func (s *Service) Flush() {
+	s.flush(false)
+}
+
+func (s *Service) flush(fullBatchOnly bool) {
+	s.flushMu.Lock()
+	defer s.flushMu.Unlock()
+
 	s.mu.Lock()
-	if len(s.buf) == 0 {
+	// 等待写锁期间，前一个调用可能已提交了该批日志。定时和收尾刷新仍写满所有余量。
+	if len(s.buf) == 0 || (fullBatchOnly && len(s.buf) < logFlushSize) {
 		s.mu.Unlock()
 		return
 	}
 	rows := s.buf
-	s.buf = nil
+	s.buf = make([]models.Log, 0, logFlushSize)
 	s.mu.Unlock()
 
 	if err := s.db.CreateInBatches(&rows, logFlushSize).Error; err != nil {

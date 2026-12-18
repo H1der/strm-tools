@@ -115,7 +115,7 @@ func TestTraverseTreeStructure(t *testing.T) {
 	mock := buildMock()
 	stats := &RunnerStats{}
 	tree, err := Traverse(context.Background(), mock, "/movies", traverseCfg(),
-		testSettings(), map[string]map[string]bool{}, stats, nil, map[string]bool{}, noopLogf)
+		testSettings(), stats, nil, map[string]bool{}, noopLogf)
 	if err != nil {
 		t.Fatalf("遍历失败: %v", err)
 	}
@@ -152,7 +152,7 @@ func TestTraverseVisitedDedup(t *testing.T) {
 	}
 	stats := &RunnerStats{}
 	_, err := Traverse(context.Background(), mock, "/root", traverseCfg(),
-		testSettings(), map[string]map[string]bool{}, stats, nil, map[string]bool{}, noopLogf)
+		testSettings(), stats, nil, map[string]bool{}, noopLogf)
 	if err != nil {
 		t.Fatalf("遍历失败: %v", err)
 	}
@@ -167,13 +167,13 @@ func TestTraverseStats(t *testing.T) {
 	stats := &RunnerStats{}
 	videoHits := 0
 	hooks := &TraverseHooks{
-		OnVideo: func(entry *Entry, localDir, remoteDir string) error {
+		OnVideo: func(entry *Entry, localDir string, existing map[string]bool) error {
 			videoHits++
 			return nil
 		},
 	}
 	_, err := Traverse(context.Background(), mock, "/movies", traverseCfg(),
-		testSettings(), map[string]map[string]bool{}, stats, hooks, map[string]bool{}, noopLogf)
+		testSettings(), stats, hooks, map[string]bool{}, noopLogf)
 	if err != nil {
 		t.Fatalf("遍历失败: %v", err)
 	}
@@ -193,7 +193,7 @@ func TestTraverseCancel(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		Traverse(ctx, mock, "/movies", traverseCfg(),
-			testSettings(), map[string]map[string]bool{}, &RunnerStats{}, nil, map[string]bool{}, noopLogf)
+			testSettings(), &RunnerStats{}, nil, map[string]bool{}, noopLogf)
 		close(done)
 	}()
 	time.Sleep(50 * time.Millisecond)
@@ -213,7 +213,7 @@ func TestTraversePacer(t *testing.T) {
 	cfg.MinInterval, cfg.MaxInterval = 1, 1
 	start := time.Now()
 	_, err := Traverse(context.Background(), mock, "/movies", cfg,
-		testSettings(), map[string]map[string]bool{}, &RunnerStats{}, nil, map[string]bool{}, noopLogf)
+		testSettings(), &RunnerStats{}, nil, map[string]bool{}, noopLogf)
 	if err != nil {
 		t.Fatalf("遍历失败: %v", err)
 	}
@@ -238,7 +238,7 @@ func TestTraversePacerPerWorker(t *testing.T) {
 	cfg.MinInterval, cfg.MaxInterval = 1, 1
 	start := time.Now()
 	if _, err := Traverse(context.Background(), mock, "/m", cfg,
-		testSettings(), map[string]map[string]bool{}, &RunnerStats{}, nil, map[string]bool{}, noopLogf); err != nil {
+		testSettings(), &RunnerStats{}, nil, map[string]bool{}, noopLogf); err != nil {
 		t.Fatalf("遍历失败: %v", err)
 	}
 	// 9 个请求 / 4 个 worker：每 worker 最多等 2 秒；串行则需 8 秒
@@ -266,7 +266,7 @@ func TestTraverseConcurrency(t *testing.T) {
 	cfg.RootPath = "/m"
 	cfg.Concurrency = 4
 	_, err := Traverse(context.Background(), mock, "/m", cfg,
-		testSettings(), map[string]map[string]bool{}, &RunnerStats{}, nil, map[string]bool{}, noopLogf)
+		testSettings(), &RunnerStats{}, nil, map[string]bool{}, noopLogf)
 	if err != nil {
 		t.Fatalf("遍历失败: %v", err)
 	}
@@ -287,7 +287,7 @@ func TestTraverseErrorHandling(t *testing.T) {
 	mock.errs["/movies/sub"] = errors.New("boom")
 	stats := &RunnerStats{}
 	tree, err := Traverse(context.Background(), mock, "/movies", traverseCfg(),
-		testSettings(), map[string]map[string]bool{}, stats, nil, map[string]bool{}, noopLogf)
+		testSettings(), stats, nil, map[string]bool{}, noopLogf)
 	if err != nil {
 		t.Fatalf("遍历失败: %v", err)
 	}
@@ -401,10 +401,10 @@ func TestTraverseReuseLeafDir(t *testing.T) {
 	cfg.PrevTree = &prev
 	stats := &RunnerStats{}
 	videoHits := 0
-	hooks := &TraverseHooks{OnVideo: func(e *Entry, localDir, remoteDir string) error { videoHits++; return nil }}
+	hooks := &TraverseHooks{OnVideo: func(e *Entry, localDir string, existing map[string]bool) error { videoHits++; return nil }}
 
 	if _, err := Traverse(context.Background(), mock, "/m", cfg,
-		testSettings(), map[string]map[string]bool{}, stats, hooks, map[string]bool{}, noopLogf); err != nil {
+		testSettings(), stats, hooks, map[string]bool{}, noopLogf); err != nil {
 		t.Fatalf("遍历失败: %v", err)
 	}
 
@@ -441,7 +441,7 @@ func TestTraverseReuseInvalidatedByModified(t *testing.T) {
 	cfg.PrevTree = &prev
 	stats := &RunnerStats{}
 	if _, err := Traverse(context.Background(), mock, "/m", cfg,
-		testSettings(), map[string]map[string]bool{}, stats, nil, map[string]bool{}, noopLogf); err != nil {
+		testSettings(), stats, nil, map[string]bool{}, noopLogf); err != nil {
 		t.Fatalf("遍历失败: %v", err)
 	}
 	if n := mock.callsOf("/m/show/S01"); n != 1 {

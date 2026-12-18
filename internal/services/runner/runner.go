@@ -3,9 +3,12 @@ package runner
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"strm-tools/internal/alist"
@@ -18,6 +21,28 @@ import (
 
 	"gorm.io/gorm"
 )
+
+// 单次运行的可取消上限与看门狗超时（2026-12-08 实盘教训）。
+//
+// 症状：某次运行卡在遍历中途（日志每 500ms 必刷盘，之后彻底静默），
+// `running[taskID]` 永远不释放，此后每小时 cron 都记「正在运行中，跳过本次触发」，
+// 任务永久停摆，只能靠重启容器解围。
+//
+// 两道保险：
+//   - runCtx 带超时：遍历中的 ctx.Done() 分支能正常收尾；
+//   - 看门狗：到点无论 goroutine 是否真退出，都强制把 run 置 failed 并删除 running 标记，
+//     保证后续触发不被一次卡死永久挡掉（旧 goroutine 即使泄漏也不再阻塞调度）。
+const defaultRunTimeout = 90 * time.Minute
+
+// runTimeout 从环境变量 STRM_RUN_TIMEOUT_MINUTES 读取，非法/<=0 回退默认值。
+func runTimeout() time.Duration {
+	if v := strings.TrimSpace(os.Getenv("STRM_RUN_TIMEOUT_MINUTES")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			return time.Duration(n) * time.Minute
+		}
+	}
+	return defaultRunTimeout
+}
 
 // Runner 执行一次任务的完整流程（原版 main.py process_with_cache）
 type Runner struct {
@@ -66,7 +91,12 @@ func (r *Runner) Run(taskID string) uint {
 	runID := run.ID
 	// 日志走内存缓冲：任务结束时刷盘，保证本次运行的日志立即可见
 	defer r.log.Flush()
+	// finish 只允许生效一次：正常结束与看门狗都可能调用，后到者不得覆盖已定的终态
+	var finished int32
 	finish := func(status string, errMsg string) {
+		if !atomic.CompareAndSwapInt32(&finished, 0, 1) {
+			return
+		}
 		now := time.Now()
 		r.db.Model(&models.TaskRun{}).Where("id = ?", runID).Updates(map[string]any{
 			"status":      status,
@@ -74,6 +104,18 @@ func (r *Runner) Run(taskID string) uint {
 			"error":       errMsg,
 		})
 	}
+
+	// 看门狗：到点无论工作 goroutine 是否真的退出，都强制收尾并释放 running 标记。
+	// 这是「一次卡死 = 永久停摆，只能重启容器」的解药：卡住的旧 goroutine 即使泄漏，
+	// 也不会再挡住后续每小时触发。
+	wd := time.AfterFunc(runTimeout(), func() {
+		finish("failed", "运行超时（看门狗强制结束），已释放任务锁，后续触发可继续")
+		r.mu.Lock()
+		delete(r.running, taskID)
+		r.mu.Unlock()
+		r.log.Flush()
+	})
+	defer wd.Stop()
 
 	logf := func(level, format string, args ...any) {
 		if level == "error" {
@@ -115,7 +157,10 @@ func (r *Runner) Run(taskID string) uint {
 
 	logf("info", "正在执行任务「%s」，目标地址: %s", task.Name, engine.URL)
 
-	ctx := context.Background()
+	// 带超时的 ctx：看门狗到点时遍历里的 ctx.Done() 分支能正常收尾，
+	// 而不是让 worker 永远等在 jobs 通道上（旧实现用 Background，永不取消）。
+	ctx, cancel := context.WithTimeout(context.Background(), runTimeout())
+	defer cancel()
 	ac := alist.New(engine.URL, token)
 	stats := &strm.RunnerStats{}
 
@@ -126,17 +171,12 @@ func (r *Runner) Run(taskID string) uint {
 		logf("info", "目录刷新成功: %s", task.RootPath)
 	}
 
-	// 本地目录树
-	localTree, err := strm.BuildLocalTree(task.TargetDirectory, settings)
-	if err != nil {
-		logf("error", "构建本地目录树失败: %v", err)
-	}
-	logf("info", "本地目录树已加载（%d 个目录）", len(localTree))
-
 	// 缓存存取：REDIS_ADDR 非空走 Redis，否则文件缓存（同 JSON 结构可互读）
 	var cache strm.CacheStore
 	if r.cfg.RedisAddr != "" {
-		cache = strm.NewRedisCacheStore(r.cfg.RedisAddr, r.cfg.RedisPassword)
+		redisCache := strm.NewRedisCacheStore(r.cfg.RedisAddr, r.cfg.RedisPassword)
+		defer redisCache.Close()
+		cache = redisCache
 	} else {
 		cache = &strm.FileCacheStore{CacheDir: filepath.Join(r.cfg.ConfigDir, "cache")}
 	}
@@ -150,25 +190,27 @@ func (r *Runner) Run(taskID string) uint {
 		Concurrency:     task.Concurrency,
 	}
 
-	// 下载队列
-	queue := download.NewQueue(3, task.DownloadMinInterval, task.DownloadMaxInterval)
-	defer queue.Close()
-	queue.OnDone = func(downloaded bool, err error) {
-		if err != nil {
-			logf("error", "下载失败: %v", err)
-			return
-		}
-		if downloaded {
-			stats.Downloaded.Add(1)
-			logf("info", "文件下载进度: %d/%d", stats.Downloaded.Load(), stats.DownloadFound.Load())
-		}
-	}
-
 	hooks := &strm.TraverseHooks{
-		OnVideo: func(entry *strm.Entry, localDir string, remoteDir string) error {
-			return strm.CreateStrm(ac, entry, settings, localDir, localTree, task.TargetDirectory, stats, logf)
+		OnVideo: func(entry *strm.Entry, localDir string, existing map[string]bool) error {
+			return strm.CreateStrm(ac, entry, settings, localDir, existing, stats, logf)
 		},
-		OnDownload: func(entry *strm.Entry, localDir string) error {
+	}
+	var queue *download.Queue
+	if task.DownloadEnabled {
+		queue = download.NewQueue(3, task.DownloadMinInterval, task.DownloadMaxInterval)
+		defer queue.Close()
+		queue.OnDone = func(downloaded bool, err error) {
+			if err != nil {
+				logf("error", "下载失败: %v", err)
+				return
+			}
+			if downloaded {
+				stats.Downloaded.Add(1)
+				logf("info", "文件下载进度: %d/%d", stats.Downloaded.Load(), stats.DownloadFound.Load())
+			}
+		}
+
+		hooks.OnDownload = func(entry *strm.Entry, localDir string) error {
 			queue.Add(download.Task{
 				URL:      ac.DownloadURL(entry.Href),
 				LocalDir: localDir,
@@ -176,53 +218,44 @@ func (r *Runner) Run(taskID string) uint {
 				Size:     entry.Size,
 			})
 			return nil
-		},
+		}
 	}
 
-	var currentTree []strm.TreeEntry
-	visited := map[string]bool{}
-
-	switch task.UpdateMode {
-	case "incremental":
+	var cached *[]strm.TreeEntry
+	if task.UpdateMode == "incremental" {
 		logf("info", "正在执行增量更新...")
-		cached, err := cache.Load(task.ID)
+		cached, err = cache.Load(task.ID)
 		if err == nil && cached != nil {
-			// 增量复用：目录未变化时直接沿用缓存子树，不再请求该目录
 			traverseCfg.ReuseUnchanged = true
 			traverseCfg.PrevTree = cached
-			tree, err := strm.Traverse(ctx, ac, task.RootPath, traverseCfg, settings, localTree, stats, hooks, visited, logf)
-			if err != nil {
-				logf("error", "遍历失败: %v", err)
-			}
-			currentTree = tree
-			if strm.CompareTrees(cached, &tree) {
-				logf("info", "本地目录树与云端一致，跳过更新。")
-				if !task.DownloadEnabled {
-					logf("info", "下载功能已禁用，程序即将退出。")
-					finish("success", "")
-					return runID
-				}
-			} else {
-				logf("info", "目录树发生变化，进行增量更新。")
-				_ = cache.Save(task.ID, &tree)
-			}
 		} else {
 			logf("info", "没有找到缓存的目录树，执行全量更新。")
-			tree, err := strm.Traverse(ctx, ac, task.RootPath, traverseCfg, settings, localTree, stats, hooks, visited, logf)
-			if err != nil {
-				logf("error", "遍历失败: %v", err)
-			}
-			currentTree = tree
-			_ = cache.Save(task.ID, &tree)
 		}
-	default: // full
+	} else {
 		logf("info", "正在执行全量更新...")
-		tree, err := strm.Traverse(ctx, ac, task.RootPath, traverseCfg, settings, localTree, stats, hooks, visited, logf)
-		if err != nil {
-			logf("error", "遍历失败: %v", err)
+	}
+	tree, err := strm.Traverse(ctx, ac, task.RootPath, traverseCfg, settings, stats, hooks, map[string]bool{}, logf)
+	if err != nil {
+		logf("error", "遍历失败: %v", err)
+		finish("failed", err.Error())
+		return runID
+	}
+	if stats.ListFailed.Load() {
+		logf("error", "部分目录读取失败，跳过保存本轮缓存。")
+	} else if strm.CompareTrees(cached, &tree) {
+		logf("info", "本地目录树与云端一致，跳过更新。")
+		if !task.DownloadEnabled {
+			logf("info", "下载功能已禁用，程序即将退出。")
+			finish("success", "")
+			return runID
 		}
-		currentTree = tree
-		_ = cache.Save(task.ID, &tree)
+	} else {
+		if cached != nil {
+			logf("info", "目录树发生变化，进行增量更新。")
+		}
+		if err := cache.Save(task.ID, &tree); err != nil {
+			logf("error", "保存目录树缓存失败: %v", err)
+		}
 	}
 
 	logf("info", "总共创建了 %d 个 .strm 文件", stats.StrmCreated.Load())
@@ -241,7 +274,6 @@ func (r *Runner) Run(taskID string) uint {
 		logf("info", "下载功能已禁用，跳过所有下载任务。")
 	}
 
-	_ = currentTree
 	finish("success", "")
 	return runID
 }

@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -13,6 +15,18 @@ import (
 
 	"strm-tools/internal/services/strm"
 )
+
+// apiTimeout 单次 alist 请求超时。
+//
+// 为什么是 180 秒而不是 60 秒（2026-12-08 实盘教训）：
+// `电影/` 迁移前根下有 9961 个条目，OpenList 的存储 page_size=100 → 列一次要
+// ~100 次分页；60 秒必然超时，而超时会让 `processDir` 直接 return、整棵子树静默跳过。
+// 实盘表现为每小时那次运行只处理 1 个目录、一个 .strm 都不生成，且日志只有一对
+// 「刷新目录失败 / 列出目录失败」，很容易被误认为"缓存问题"。
+const apiTimeout = 180 * time.Second
+
+// apiRetryAttempts 单次 alist 请求的瞬时故障重试次数（含首次）。
+const apiRetryAttempts = 3
 
 // Client alist 管理 API（token 认证，列目录 + 强制刷新目录）
 type Client struct {
@@ -26,7 +40,7 @@ func New(baseURL, token string) *Client {
 	return &Client{
 		baseURL: strings.TrimRight(baseURL, "/"),
 		token:   token,
-		hc:      &http.Client{Timeout: 60 * time.Second},
+		hc:      &http.Client{Timeout: apiTimeout},
 	}
 }
 
@@ -69,6 +83,69 @@ func (c *Client) req(ctx context.Context, method, apiPath string, body any) (jso
 		return nil, fmt.Errorf("alist 请求失败 (code %d): %s", out.Code, out.Message)
 	}
 	return out.Data, nil
+}
+
+// reqRetry 在 req 之上加重试：只对网络层瞬时故障（超时/EOF/连接重置/网关 5xx）重试，
+// 业务错误（401 令牌失效、code 非 200 的语义错误）立即返回，不掩盖真实原因。
+//
+// 没有这一层时，单次抖动就让整棵子树静默跳过——实盘上一棵树有近万个目录，
+// 一次 60 秒超时等于整轮白跑。
+func (c *Client) reqRetry(ctx context.Context, method, apiPath string, body any) (json.RawMessage, error) {
+	var lastErr error
+	for attempt := 0; attempt < apiRetryAttempts; attempt++ {
+		data, err := c.req(ctx, method, apiPath, body)
+		if err == nil {
+			return data, nil
+		}
+		lastErr = err
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
+		if !isTransientErr(err) {
+			return nil, err
+		}
+		if attempt == apiRetryAttempts-1 {
+			break
+		}
+		backoff := time.Duration(1<<uint(attempt)) * time.Second
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(backoff):
+		}
+	}
+	return nil, lastErr
+}
+
+// isTransientErr 是否为可重试的瞬时故障。
+// alist 的错误有三种形态：库错误（net.Error/EOF）、HTTP 层超时文本、网关 5xx 文本。
+func isTransientErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return true
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	for _, m := range []string{
+		"deadline exceeded", "client.timeout", "timeout", "i/o timeout",
+		"eof", "connection reset", "connection refused", "broken pipe",
+		"use of closed network connection", "server closed idle connection",
+		"code 500", "code 502", "code 503", "code 504",
+		"bad gateway", "service unavailable", "gateway timeout",
+	} {
+		if strings.Contains(msg, m) {
+			return true
+		}
+	}
+	return false
 }
 
 // Validate 验证令牌并返回对应用户名（GET /api/me）
@@ -114,7 +191,7 @@ func (c *Client) List(ctx context.Context, path string) ([]strm.Entry, error) {
 	reqPath := apiPath(path)
 	entries := make([]strm.Entry, 0)
 	for page := 1; ; page++ {
-		data, err := c.req(ctx, http.MethodPost, "/api/fs/list", map[string]any{
+		data, err := c.reqRetry(ctx, http.MethodPost, "/api/fs/list", map[string]any{
 			"path":     reqPath,
 			"page":     page,
 			"per_page": 1000,
@@ -165,7 +242,7 @@ func (c *Client) DownloadURL(path string) string {
 
 // RefreshDir 强制刷新目录缓存（POST /api/fs/list {path, refresh:true}）
 func (c *Client) RefreshDir(ctx context.Context, path string) error {
-	_, err := c.req(ctx, http.MethodPost, "/api/fs/list", map[string]any{
+	_, err := c.reqRetry(ctx, http.MethodPost, "/api/fs/list", map[string]any{
 		"path":    apiPath(path),
 		"refresh": true,
 	})

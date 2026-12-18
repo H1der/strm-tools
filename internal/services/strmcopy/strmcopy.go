@@ -201,7 +201,7 @@ func (s *Service) Run(taskID string) uint {
 
 	// 遍历远程目录树（worker 池并发 + Pacer 限速），.strm 走 OnStrm 入队
 	if _, err := strm.Traverse(ctx, ac, task.RootPath, traverseCfg, settings,
-		map[string]map[string]bool{}, &strm.RunnerStats{}, hooks, map[string]bool{}, logf); err != nil {
+		&strm.RunnerStats{}, hooks, map[string]bool{}, logf); err != nil {
 		logf("error", "遍历失败: %v", err)
 	}
 
